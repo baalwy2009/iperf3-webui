@@ -1,519 +1,404 @@
+import ipaddress
+import os
 import re
+import socket
 import subprocess
 import threading
 import time
-import yaml
-import requests
-import os
+from pathlib import Path
 
+import psutil
+import requests
+import yaml
 from flask import Flask, Response, jsonify, render_template, request
 
 app = Flask(__name__)
-bandwidth_pattern = r"(\d+\.\d+|\d+) (K|M|G)bits/sec"
-SUM_pattern = r"\[\s*SUM\s*\]"
-bandwidth_values = []
-SUM_values = []
+BASE_DIR = Path(__file__).resolve().parent
+CONFIG_PATH = BASE_DIR / "env.yaml"
+
+bandwidth_pattern = r"(\d+\.\d+|\d+)\s*(K|M|G)bits/sec"
+unit_factors = {
+    "Kbps": 1_000,
+    "Mbps": 1_000_000,
+    "Gbps": 1_000_000_000,
+}
+unit_aliases = {
+    "Kbits": "Kbps",
+    "Mbits": "Mbps",
+    "Gbits": "Gbps",
+}
 
 output_lines = []
 streams = 0
 selected_unit = "Mbps"
+
 iperf_process = None
-iperf_process = None
-iperf_process = None
+iperf_server_bind = "0.0.0.0"
+iperf_server_port = 5201
+iperf_server_lock = threading.Lock()
+
+test_process = None
+test_done = threading.Event()
+test_done.set()
+test_lock = threading.Lock()
+
+
+def load_config():
+    with CONFIG_PATH.open(encoding="utf-8") as config_file:
+        return yaml.safe_load(config_file) or {}
+
+
+def process_options():
+    if os.name == "nt":
+        return {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
+    return {}
+
 
 def convert_bandwidth(value, target_unit="Gbps"):
-    print(value)
-    """
-    Args:
-        value (str): The input bandwidth value (e.g., "2.7 Gbps", "2 Mbps").
-        target_unit (str): The target unit ("Gbps", "Mbps", or "Kbps").
-    Returns:
-        float: The converted bandwidth value in the target unit.
-    """
-    unit_factors = {
-        "Kbps": 1_000,
-        "Mbps": 1_000_000,
-        "Gbps": 1_000_000_000,
-    }
-    import re
-
-    pattern = r"(\d+\.?\d*)\s*(K|M|G)bits/sec"
-    match = re.match(pattern, value.strip())
-
+    """Convert an iPerf3 bandwidth string to Kbps, Mbps, or Gbps."""
+    match = re.match(r"(\d+\.?\d*)\s*(K|M|G)bits/sec", value.strip())
     if not match:
         return 0.0
 
     number, unit = match.groups()
-    number = float(number)
     source_unit = unit + "bps"
-    print("DEBUG unit",source_unit,target_unit,source_unit not in unit_factors,target_unit not in unit_factors)
-
     if source_unit not in unit_factors or target_unit not in unit_factors:
         return 0.0
 
-    value_in_bits = number * unit_factors[source_unit]
+    value_in_bits = float(number) * unit_factors[source_unit]
+    return float(value_in_bits / unit_factors[target_unit])
 
-    converted_value = value_in_bits / unit_factors[target_unit]
-    print(value, converted_value)
-    return float(converted_value)
+
+def local_ipv4_addresses():
+    addresses = set()
+    try:
+        for addr_list in psutil.net_if_addrs().values():
+            for addr in addr_list:
+                if addr.family == socket.AF_INET:
+                    addresses.add(addr.address)
+    except OSError:
+        pass
+    return addresses
 
 
 @app.route("/")
 def index():
-    with open("env.yaml") as f:
-        config = yaml.safe_load(f)
-    logos = config.get("logos", [])
-    theme = config.get("theme", {})
-
-    default_target = ""
+    config = load_config()
     return render_template(
-        "index.html", default_target=default_target, logos=logos, theme=theme
+        "index.html",
+        default_target=config.get("default_target", ""),
+        default_port=config.get("default_port", 5201),
+        logos=config.get("logos", []),
+        theme=config.get("theme", {}) or {},
     )
+
 
 @app.route("/test")
 def test():
-    with open("env.yaml") as f:
-        config = yaml.safe_load(f)
-    logos = config.get("logos", [])
-    theme = config.get("theme", {})
+    return jsonify({
+        "status": "ok",
+        "service": "iperf3-webui",
+        "hostname": socket.gethostname(),
+        "routes": sorted(rule.rule for rule in app.url_map.iter_rules()),
+    })
 
-    default_target = ""
-    return render_template(
-        "test.html", default_target=default_target, logos=logos, theme=theme
-    )
 
 @app.route("/proxy/iperf3-csv")
 def proxy_csv():
-    url = "https://export.iperf3serverlist.net/public.csv"
-    resp = requests.get(url)
-    return Response(resp.content, content_type="text/csv")
+    url = "https://export.iperf3serverlist.net/listed_iperf3_servers.csv"
+    try:
+        response = requests.get(url, timeout=15)
+        response.raise_for_status()
+    except requests.RequestException as error:
+        return jsonify({"error": "Unable to fetch the public iPerf3 server list."}), 502
 
-# @app.route("/set_unit", methods=["POST"])
-# def set_unit():
-#     global selected_unit
-#     data = request.get_json()
-
-#     if not data or "unit" not in data:
-#         return jsonify({"error": "No unit provided"}), 400
-
-#     selected_unit = data["unit"]
-#     print(f"Received unit from frontend: {selected_unit}")
-
-#     return jsonify({"status": "success", "selected_unit": selected_unit})
+    return Response(response.content, content_type="text/csv; charset=utf-8")
 
 
 @app.route("/run_iperf", methods=["POST"])
 def run_iperf():
-    global output_lines, streams, selected_unit
-    output_lines = []
-    
-    data = request.get_json()
+    global output_lines, streams, selected_unit, test_process
+
+    data = request.get_json(silent=True)
     if not data:
-        return jsonify({"error": "Invalid input: No JSON provided"}), 400
-    
+        return jsonify({"error": "Invalid input: No JSON provided."}), 400
+
     protocol = data.get("protocol")
     mode = data.get("mode")
-    streams = data.get("streams", 1)
-    target = data.get("target", "192.168.1.226")
-    bandwidth = data.get("bandwidth", "0")
-    port = data.get("port", "5201")
-    selected_unit = data.get("units","Mbits")
-    print("DEBUG",protocol,mode,streams,target,bandwidth,port,selected_unit)
+    target = str(data.get("target", "")).strip()
+    bandwidth = str(data.get("bandwidth", "0")).strip()
+
+    try:
+        stream_count = int(data.get("streams", 1))
+        port = int(data.get("port", 5201))
+    except (TypeError, ValueError):
+        return jsonify({"error": "Streams and port must be integers."}), 400
+
     if not target:
         return jsonify({"error": "Target is required."}), 400
-    
     if protocol not in ["tcp", "udp"]:
         return jsonify({"error": 'Invalid protocol. Must be "tcp" or "udp".'}), 400
-    
-    if streams == "0":
-        return jsonify({"error": "Streams must be a positive integer."}), 400
-    
-    # Run iperf3 in a separate thread to avoid blocking the main thread
-    def start_iperf():
-        cmd = ["iperf3", "-c", target, "-p", str(port), "-P", str(streams)]
-        if protocol == "udp":
-            cmd.append("-u")
-            cmd.append("-b")
-            cmd.append(bandwidth)
-            cmd.append("-t")
-            cmd.append("10")
-        if mode == "download":
-            cmd.append("-R")
-        cmd.append("--forceflush")
-        print(cmd)
-        process = subprocess.Popen(
-            cmd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            bufsize=1,
-        )
-        print("started")
-        while True:
-            output = process.stdout.readline()
-            print(">> ", output)
-            if output == "" and process.poll() is not None:
-                break
+    if mode not in ["upload", "download"]:
+        return jsonify({"error": 'Invalid mode. Must be "upload" or "download".'}), 400
+    if not 1 <= stream_count <= 128:
+        return jsonify({"error": "Streams must be between 1 and 128."}), 400
+    if not 1 <= port <= 65535:
+        return jsonify({"error": "Port must be between 1 and 65535."}), 400
+
+    requested_unit = str(data.get("units", "Mbps"))
+    selected_unit = unit_aliases.get(requested_unit, requested_unit)
+    if selected_unit not in unit_factors:
+        return jsonify({"error": "Invalid unit."}), 400
+
+    if protocol == "udp" and bandwidth != "0":
+        if not re.fullmatch(r"\d+(?:\.\d+)?[KMG]", bandwidth, re.IGNORECASE):
+            return jsonify({"error": "UDP bandwidth must look like 10M, 100M, or 1G."}), 400
+
+    cmd = ["iperf3", "-c", target, "-p", str(port), "-P", str(stream_count)]
+    if protocol == "udp":
+        cmd.extend(["-u", "-b", bandwidth, "-t", "10"])
+    if mode == "download":
+        cmd.append("-R")
+
+    with test_lock:
+        if test_process and test_process.poll() is None:
+            return jsonify({"error": "An iPerf3 test is already running."}), 409
+
+        output_lines.clear()
+        streams = stream_count
+
+        try:
+            process = subprocess.Popen(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                bufsize=1,
+                **process_options(),
+            )
+        except OSError as error:
+            return jsonify({"error": f"Unable to start iPerf3: {error}"}), 500
+
+        test_process = process
+        test_done.clear()
+        threading.Thread(
+            target=read_iperf_output,
+            args=(process,),
+            daemon=True,
+        ).start()
+
+    return jsonify({"status": "iperf3 started"}), 200
+
+
+def read_iperf_output(process):
+    global test_process
+    try:
+        for output in iter(process.stdout.readline, ""):
             if output:
                 output_lines.append(output.strip())
-            time.sleep(0.1)
-        print("out of loop")
         process.wait()
-    
-    # Start the iperf3 process in a background thread
-    threading.Thread(target=start_iperf).start()
-    
-    return jsonify({"status": "iperf3 started"}), 200
+    except Exception as error:
+        output_lines.append(f"iperf3 error: {error}")
+    finally:
+        if process.stdout:
+            process.stdout.close()
+        with test_lock:
+            if test_process is process:
+                test_process = None
+        test_done.set()
+
 
 @app.route("/start_iperf_server", methods=["POST"])
 def start_iperf_server():
-    global iperf_process
-    if iperf_process and iperf_process.poll() is None:
-        return jsonify({"error": "Server already running"}), 400
-    
-    # Start iperf3 server (iperf3 -s) binding to 192.168.10.203
-    cmd = ["iperf3", "-s", "-B", "192.168.10.203"]
-    iperf_process = subprocess.Popen(
-        cmd,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        bufsize=1,
-    )
-    return jsonify({"status": "iperf3 server started"}), 200
+    global iperf_process, iperf_server_bind, iperf_server_port
+
+    data = request.get_json(silent=True) or {}
+    bind_address = str(data.get("bind_address", "0.0.0.0")).strip()
+
+    try:
+        port = int(data.get("port", 5201))
+    except (TypeError, ValueError):
+        return jsonify({"error": "Server port must be an integer."}), 400
+
+    if not 1 <= port <= 65535:
+        return jsonify({"error": "Server port must be between 1 and 65535."}), 400
+
+    try:
+        parsed_address = ipaddress.ip_address(bind_address)
+    except ValueError:
+        return jsonify({"error": "Bind address must be a valid IPv4 address."}), 400
+
+    if parsed_address.version != 4:
+        return jsonify({"error": "Only IPv4 bind addresses are supported."}), 400
+
+    bind_address = str(parsed_address)
+    if bind_address != "0.0.0.0" and bind_address not in local_ipv4_addresses():
+        return jsonify({
+            "error": f"{bind_address} is not assigned to a network interface on this computer.",
+            "available_addresses": sorted(local_ipv4_addresses()),
+        }), 400
+
+    with iperf_server_lock:
+        if iperf_process and iperf_process.poll() is None:
+            return jsonify({
+                "error": "Server already running.",
+                "running": True,
+                "bind_address": iperf_server_bind,
+                "port": iperf_server_port,
+            }), 409
+
+        cmd = ["iperf3", "-s", "-B", bind_address, "-p", str(port)]
+        try:
+            process = subprocess.Popen(
+                cmd,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                **process_options(),
+            )
+        except OSError as error:
+            return jsonify({"error": f"Unable to start iPerf3 server: {error}"}), 500
+
+        try:
+            process.wait(timeout=0.5)
+        except subprocess.TimeoutExpired:
+            pass
+        else:
+            return jsonify({
+                "error": "iPerf3 server failed to start. Check the bind address, port, and firewall.",
+                "bind_address": bind_address,
+                "port": port,
+            }), 500
+
+        iperf_process = process
+        iperf_server_bind = bind_address
+        iperf_server_port = port
+
+    return jsonify({
+        "status": "iperf3 server started",
+        "running": True,
+        "bind_address": bind_address,
+        "port": port,
+    }), 200
+
 
 @app.route("/stop_iperf_server", methods=["POST"])
 def stop_iperf_server():
     global iperf_process
-    if iperf_process and iperf_process.poll() is not None:
-        return jsonify({"error": "Server not running"}), 400
-    
-    if iperf_process:
-        iperf_process.terminate()
-        iperf_process.wait()
-iperf_process = None
+
+    with iperf_server_lock:
+        if not iperf_process or iperf_process.poll() is not None:
+            iperf_process = None
+            return jsonify({
+                "status": "iperf3 server already stopped",
+                "running": False,
+            }), 200
+
+        try:
+            iperf_process.terminate()
+            iperf_process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            iperf_process.kill()
+            iperf_process.wait()
+        except OSError:
+            pass
+        finally:
+            iperf_process = None
+
+    return jsonify({"status": "iperf3 server stopped", "running": False}), 200
+
 
 @app.route("/iperf_server_status", methods=["GET"])
 def iperf_server_status():
     global iperf_process
-    if iperf_process and iperf_process.poll() is None:
-        return jsonify({"running": True})
-    else:
-        return jsonify({"running": False})
+
+    with iperf_server_lock:
+        running = bool(iperf_process and iperf_process.poll() is None)
+        if iperf_process and not running:
+            iperf_process = None
+        return jsonify({
+            "running": running,
+            "bind_address": iperf_server_bind,
+            "port": iperf_server_port,
+        })
+
 
 @app.route("/network_interfaces", methods=["GET"])
 def network_interfaces():
-    import psutil
     interfaces = []
     addrs = psutil.net_if_addrs()
     stats = psutil.net_if_stats()
+
     for iface, addr_list in addrs.items():
         iface_info = {"name": iface, "ips": [], "isup": False}
         if iface in stats:
             iface_info["isup"] = stats[iface].isup
         for addr in addr_list:
-            if addr.family == 2:  # AF_INET (IPv4)
+            if addr.family == socket.AF_INET:
                 iface_info["ips"].append({
                     "ip": addr.address,
-                    "netmask": addr.netmask
+                    "netmask": addr.netmask,
                 })
         if iface_info["ips"]:
             interfaces.append(iface_info)
-    return jsonify({"interfaces": interfaces})
 
-@app.route("/network_interfaces", methods=["GET"])
-def network_interfaces():
-    import psutil
-    interfaces = []
-    addrs = psutil.net_if_addrs()
-    stats = psutil.net_if_stats()
-    for iface, addr_list in addrs.items():
-        iface_info = {"name": iface, "ips": [], "isup": False}
-        if iface in stats:
-            iface_info["isup"] = stats[iface].isup
-        for addr in addr_list:
-            if addr.family == 2:  # AF_INET (IPv4)
-                iface_info["ips"].append({
-                    "ip": addr.address,
-                    "netmask": addr.netmask
-                })
-        if iface_info["ips"]:
-            interfaces.append(iface_info)
     return jsonify({"interfaces": interfaces})
-    return jsonify({"status": "iperf3 server stopped"}), 200
-
-@app.route("/stream_iperf", methods=["GET"])
-def stream_iperf():
-    def generate_output():
-        global output_lines, streams, selected_unit, iperf_process
-        process_done = False  # Track process completion
-        if streams == 1:
-            while True:
-                if not output_lines:
-                    if process_done:
-                        break
-                    time.sleep(0.1)
-                    continue
-                
-                if output_lines:
-                    if "out-of-order" in output_lines[0]:
-                        print(f"--- TEST COMPLETED ---\n\n")
-                        yield f"data: -1\n\n"
-                        
-                        process_done = True  # Mark process as done
-                        break
-                    
-                    output_line = output_lines[0]
-                    print("debug if: ", output_line)
-                    bandwidth_match = re.search(bandwidth_pattern, output_line)
-                    if "[SUM]" in output_line and "bits/sec" in output_line:
-                        if bandwidth_match:
-                            sum_str = bandwidth_match.group(0)
-                            sum_g = convert_bandwidth(sum_str, selected_unit)
-                            SUM_values.append(sum_g)
-                            print("hold on to old value")
-                            print(f"data: {sum_g}\n\n")
-                            yield f"data: {sum_g}\n\n"
-                    
-                    else:
-                        if bandwidth_match:
-                            speed_str = bandwidth_match.group(0)
-                            speed_g = convert_bandwidth(speed_str, selected_unit)
-                            print(f"data: {speed_g}\n\n")
-                            yield f"data: {speed_g}\n\n"
-                            bandwidth_values.append(speed_g)
-                        
-                        elif "iperf Done" in output_line:
-                            print(f"--- TEST COMPLETED ---\n\n")
-                            yield f"--- TEST COMPLETED ---\n\n"
-                            yield f"data: -1\n\n"
-                            process_done = True  # Mark process as done
-                        
-                        elif (
-                            "- - -" in output_line
-                            or "[ ID] Interval           Transfer" in output_line
-                            or "sender" in output_line
-                            or not output_line.strip()
-                        ):
-                            if bandwidth_values:
-                                print(f"data: {bandwidth_values[-1]}\n\n")
-                                yield f"data: {bandwidth_values[-1]}\n\n"
-                            
-                            elif process_done:  # Exit the generator when done
-                                print(f"--- TEST COMPLETED ---\n\n")
-                                yield f"data: -1\n\n"
-                                break
-                        
-                        else:
-                            print(f"data: {0}\n\n")
-                            yield f"data: {0}\n\n"
-                            bandwidth_values.append(0)
-                    
-                    if output_lines:
-                        output_lines.pop(0)
-                
-                if SUM_values:
-                    yield f"data: {SUM_values[-1]}\n\n"
-            
-            if SUM_values:
-                yield f"data: {SUM_values[-1]}\n\n"
-        
-        else:
-            while True:
-                if not output_lines:
-                    if process_done:
-                        break
-                    time.sleep(0.1)
-                    continue
-                
-                if output_lines:
-                    if "out-of-order" in output_lines[0]:
-                        print(f"--- TEST COMPLETED ---\n\n")
-                        yield f"data: -1\n\n"
-                        
-                        process_done = True  # Mark process as done
-                        break
-                    
-                    output_line = output_lines[0]
-                    # print("debug else: ", output_line)
-                    
-                    if "server is busy" in output_line or "unable to send control message" in output_line:
-                        print("data: server is busy\n\n")
-                        yield f"data: server is busy\n\n"
-                    
-                    bandwidth_match = re.search(bandwidth_pattern, output_line)
-                    if (
-                        "[SUM]" in output_line
-                        and "bits/sec" in output_line
-                        and "sender" not in output_line
-                    ):
-                        if bandwidth_match:
-                            sum_str = bandwidth_match.group(0)
-                            sum_g = convert_bandwidth(sum_str, selected_unit)
-                            SUM_values.append(sum_g)
-                            print(f"data: {sum_g}\n\n")
-                            yield f"data: {sum_g}\n\n"
-                    
-                    elif "iperf Done" in output_line:
-                        print(f"--- TEST COMPLETED ---\n\n")
-                        yield f"data: -1\n\n"
-                        process_done = True  # Mark process as done
-                    
-                    elif process_done:  # Exit the generator when done
-                        break
-                    
-                    if output_lines:
-                        output_lines.pop(0)
-                
-                if SUM_values:
-                    yield f"data: {SUM_values[-1]}\n\n"
-        
-        if SUM_values:
-            yield f"data: {SUM_values[-1]}\n\n"
-    
-    return Response(generate_output(), content_type="text/event-stream")
 
 
 @app.route("/stream_iperf", methods=["GET"])
 def stream_iperf():
     def generate_output():
-        global output_lines, streams, selected_unit
-        print("DEBUG unit:",selected_unit)
-        process_done = False  # Track process completion
-        if streams == 1:
-            while True:
-                if not output_lines:
-                    if process_done:
-                        break
-                    time.sleep(0.1)
-                    continue
+        while True:
+            if output_lines:
+                output_line = output_lines.pop(0)
+                bandwidth_match = re.search(bandwidth_pattern, output_line)
+                if bandwidth_match:
+                    value = convert_bandwidth(bandwidth_match.group(0), selected_unit)
+                    yield f"data: {value}\n\n"
+                elif "iperf Done" in output_line:
+                    yield "data: --- TEST COMPLETED ---\n\n"
+                else:
+                    yield f"data: {output_line}\n\n"
+                continue
 
-                if output_lines:
-                    if "out-of-order" in output_lines[0]:
-                        print(f"--- TEST COMPLETED ---\n\n")
-                        yield f"data: -1\n\n"
-                        process_done = True  # Mark process as done
-                        break
-                    output_line = output_lines[0]
-                    print("debug if: ", output_line)
-                    bandwidth_match = re.search(bandwidth_pattern, output_line)
-                    if "[SUM]" in output_line and "bits/sec" in output_line:
-                        if bandwidth_match:
-                            sum_str = bandwidth_match.group(0)
-                            sum_g = convert_bandwidth(sum_str, selected_unit)
-                            SUM_values.append(sum_g)
-                            print("hold on to old value")
-                            print(f"data: {sum_g}\n\n")
-                            yield f"data: {sum_g}\n\n"
-                    else:
-                        if bandwidth_match:
-                            speed_str = bandwidth_match.group(0)
-                            speed_g = convert_bandwidth(speed_str, selected_unit)
-                            print(f"data: {speed_g}\n\n")
-                            yield f"data: {speed_g}\n\n"
-                            bandwidth_values.append(speed_g)
-                        elif "iperf Done" in output_line:
-                            print(f"--- TEST COMPLETED ---\n\n")
-                            yield f"--- TEST COMPLETED ---\n\n"
-                            yield f"data: -1\n\n"
-                            process_done = True  # Mark process as done
-                        elif (
-                            "- - -" in output_line
-                            or "[ ID] Interval           Transfer" in output_line
-                            or "sender" in output_line
-                            or not output_line.strip()
-                        ):
-                            print("hold on to old value")
-                            if bandwidth_values:
-                                print(f"data: {bandwidth_values[-1]}\n\n")
-                                yield f"data: {bandwidth_values[-1]}\n\n"
-                        elif process_done:  # Exit the generator when done
-                            print(f"--- TEST COMPLETED ---\n\n")
-                            yield f"data: -1\n\n"
-                            break
-                        else:
-                            print(f"data: {0}\n\n")
-                            yield f"data: {0}\n\n"
-                            bandwidth_values.append(0)
-                    if output_lines:
-                        output_lines.pop(0)
+            if test_done.is_set():
+                break
+            time.sleep(0.1)
 
-            if SUM_values:
-                yield f"data: {SUM_values[-1]}\n\n"
+        yield "data: -1\n\n"
 
-        else:
-            while True:
-                if not output_lines:
-                    if process_done:
-                        break
-                    time.sleep(0.1)
-                    continue
-
-                if output_lines:
-                    if "out-of-order" in output_lines[0]:
-                        print(f"--- TEST COMPLETED ---\n\n")
-                        yield f"data: -1\n\n"
-                        process_done = True  # Mark process as done
-                        break
-                    output_line = output_lines[0]
-                    # print("debug else: ", output_line)
-                    if "server is busy" in output_line or "unable to send control message" in output_line:
-                        print("data: server is busy\n\n")
-                        yield f"data: server is busy\n\n"
-
-                    bandwidth_match = re.search(bandwidth_pattern, output_line)
-                    if (
-                        "[SUM]" in output_line
-                        and "bits/sec" in output_line
-                        and "sender" not in output_line
-                    ):
-                        if bandwidth_match:
-                            # print(">>: ", output_line)
-                            sum_str = bandwidth_match.group(0)
-                            sum_g = convert_bandwidth(sum_str, selected_unit)
-                            SUM_values.append(sum_g)
-                            print(f"data: {sum_g}\n\n")
-                            yield f"data: {sum_g}\n\n"
-                    elif "iperf Done" in output_line:
-                        print(f"--- TEST COMPLETED ---\n\n")
-                        yield f"data: -1\n\n"
-                        process_done = True  # Mark process as done
-                    elif process_done:  # Exit the generator when done
-                        break
-
-                    if output_lines:
-                        output_lines.pop(0)
-
-            if SUM_values:
-                yield f"data: {SUM_values[-1]}\n\n"
-
-    return Response(generate_output(), content_type="text/event-stream")
+    return Response(
+        generate_output(),
+        content_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 @app.route("/iperf_version", methods=["GET"])
 def iperf_version():
-    def get_iperf_version():
-        cmd = "iperf3 -v | head -n 1"
-        process = subprocess.Popen(
-            cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, shell=True
+    try:
+        result = subprocess.run(
+            ["iperf3", "-v"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=5,
+            **process_options(),
         )
-        output, _ = process.communicate()
-        return output.strip()
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return jsonify({"error": f"Unable to read iPerf3 version: {error}"}), 500
 
-    def get_host_name_of_client():
-        cmd = "hostname"
-        process = subprocess.Popen(
-            cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, shell=True
-        )
-        output, _ = process.communicate()
-        return output.strip()
+    output = (result.stdout or result.stderr).strip()
+    first_line = output.splitlines()[0] if output else ""
+    if not first_line:
+        return jsonify({"error": "iPerf3 returned no version information."}), 500
 
-    version = (
-        str(get_iperf_version())
-        + " client running on: "
-        + str(get_host_name_of_client())
-    )
-    return jsonify({"version": version}), 200
+    return jsonify({
+        "version": f"{first_line} client running on: {socket.gethostname()}"
+    }), 200
+
 
 if __name__ == "__main__":
     debug_mode = os.environ.get("FLASK_DEBUG", "false").lower() in ["true", "1", "t"]

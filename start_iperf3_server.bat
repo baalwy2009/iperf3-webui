@@ -1,33 +1,18 @@
 @echo off
 setlocal
-cd /d %~dp0
+cd /d "%~dp0"
 
-:: Check if iperf3 server is running
-tasklist /FI "IMAGENAME eq iperf3.exe" 2>NUL | find /I /N "iperf3.exe">NUL
-if "%ERRORLEVEL%"=="0" (
-    echo iperf3 server is already running.
-    echo Do you want to stop it? (Y/N)
-    choice /C YN /M "Stop the server?"
-    if errorlevel 2 goto :eof
-    taskkill /F /IM iperf3.exe
-    echo Server stopped.
-    goto :eof
+set "BIND_ADDRESS=%~1"
+set "SERVER_PORT=%~2"
+
+if "%BIND_ADDRESS%"=="" set "BIND_ADDRESS=0.0.0.0"
+if "%SERVER_PORT%"=="" set "SERVER_PORT=5201"
+
+if not exist "%~dp0iperf3.exe" (
+    echo iperf3.exe was not found in %~dp0
+    exit /b 1
 )
 
-echo Starting iperf3 server...
-start /B iperf3 -s -B 192.168.10.203
-timeout /t 2 /nobreak >nul
-
-:: Verify if server started
-tasklist /FI "IMAGENAME eq iperf3.exe" 2>NUL | find /I /N "iperf3.exe">NUL
-if "%ERRORLEVEL%"=="0" (
-    echo iperf3 server started successfully.
-    echo Server is running on 192.168.10.203:5201
-) else (
-    echo Failed to start iperf3 server.
-    echo Make sure iperf3 is installed and in PATH.
-)
-
-echo.
-echo Press any key to close...
-pause >nul
+echo Starting iPerf3 server on %BIND_ADDRESS%:%SERVER_PORT%
+echo Close the iPerf3 server window to stop it.
+start "iPerf3 Server %BIND_ADDRESS%:%SERVER_PORT%" /D "%~dp0" "%~dp0iperf3.exe" -s -B %BIND_ADDRESS% -p %SERVER_PORT%

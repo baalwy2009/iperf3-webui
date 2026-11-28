@@ -4,8 +4,10 @@ const state = {
   streams: '8',
   bandwidth: '0',
   protocol: 'tcp',           // Default protocol
-  mode: 'download',          // Default mode
+  mode: 'upload',            // Default mode
   units: 'Mbps',             // Default unit
+  serverBind: '0.0.0.0',      // Listen on all IPv4 interfaces
+  serverPort: '5201',
   speedtest_state: 'READY',  // Test state: READY or RUNNING
 
   bandwidthSum: 0,           // Sum of bandwidth values
@@ -61,6 +63,20 @@ export default {
   },
   set units(value) {
     state.units = value;
+  },
+
+  get serverBind() {
+    return state.serverBind;
+  },
+  set serverBind(value) {
+    state.serverBind = value;
+  },
+
+  get serverPort() {
+    return state.serverPort;
+  },
+  set serverPort(value) {
+    state.serverPort = value;
   },
 
   get speedtest_state() {

@@ -122,6 +122,18 @@
             <div class="card">
                 <div class="field">
                     <label>iperf3 Server Control</label>
+                    <div class="input-group server-listen-group">
+                        <div class="input-wrapper">
+                            <label for="serverBind">Listen Address</label>
+                            <select id="serverBind">
+                                <option value="0.0.0.0">All IPv4 interfaces (0.0.0.0)</option>
+                            </select>
+                        </div>
+                        <div class="input-wrapper input-small">
+                            <label for="serverPort">Server Port</label>
+                            <input type="number" id="serverPort" min="1" max="65535" value="5201">
+                        </div>
+                    </div>
                     <div class="toggle-container server-controls">
                         <button id="startServerBtn" class="server-btn btn-start">
                             <svg class="btn-icon" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -148,6 +160,7 @@
                         <span class="status-dot status-stopped"></span>
                         <span class="status-text">iPerf3 Server: Stopped</span>
                     </div>
+                    <p class="hint server-hint">Choose an interface IP, or use 0.0.0.0 to accept connections on every IPv4 interface. Remote subnets still require routing and firewall access.</p>
                 </div>
             </div>
 
@@ -209,7 +222,7 @@
 
                 <div class="field" id="bandwidth-field" style="display: none;">
                     <label for="bandwidth">Bandwidth per Stream <span class="hint">(0 for maximum)</span></label>
-                    <input type="string" id="bandwidth" value="0">
+                    <input type="text" id="bandwidth" value="0">
                 </div>
             </div>
 

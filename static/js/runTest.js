@@ -3,24 +3,61 @@ import { initGauge, updateGauge } from './gauge.js';
 
 const runBtn = document.getElementById('runBtn');
 const resultEl = document.getElementById('result');
+const statusEl = document.querySelector('.status');
+const avgEl = document.querySelector('.avg_speed');
+const maxEl = document.querySelector('.max_speed');
+const unitsEl = document.querySelector('.units');
+let activeEventSource = null;
+
+function showFinalStats() {
+    const average = state.bandwidthCount > 0
+        ? (state.bandwidthSum / state.bandwidthCount).toFixed(2)
+        : '0.00';
+    avgEl.textContent = `${average} ${state.units}`;
+    maxEl.textContent = `${state.maxBandwidth.toFixed(2)} ${state.units}`;
+}
+
+function finishTest(status = 'Complete') {
+    if (activeEventSource) {
+        activeEventSource.close();
+        activeEventSource = null;
+    }
+    statusEl.textContent = status;
+    runBtn.disabled = false;
+    state.speedtest_state = 'READY';
+    showFinalStats();
+}
+
 runBtn.addEventListener('click', async () => {
-    const target = state.ip;
-    const port = state.port;
-    const streams = state.streams;
-    let bandwidth = state.bandwidth.trim();
+    if (activeEventSource) activeEventSource.close();
+
+    const target = state.ip.trim();
+    const port = Number(state.port);
+    const streams = Number(state.streams);
+    const bandwidth = state.bandwidth.trim() || '0';
     const protocol = state.protocol;
     const mode = state.mode;
     const units = state.units;
-    console.log(target, port, streams, bandwidth, protocol, mode, units)
 
-    const regex = /^\d+(\.\d+)?[KMG]$/i;
+    if (!target) {
+        resultEl.textContent = 'Target IP is required.';
+        return;
+    }
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+        resultEl.textContent = 'Port must be between 1 and 65535.';
+        return;
+    }
+    if (!Number.isInteger(streams) || streams < 1 || streams > 128) {
+        resultEl.textContent = 'Parallel streams must be between 1 and 128.';
+        return;
+    }
 
-    if (!regex.test(bandwidth)) bandwidth = "0";
-
-    resultEl.textContent = "Running iPerf3...\n";
-    state.bandwidthSum = 0;
-    state.bandwidthCount = 0;
-    state.maxBandwidth = 0;
+    resultEl.textContent = 'Running iPerf3...\n';
+    statusEl.textContent = 'Running';
+    unitsEl.textContent = units;
+    state.resetStats();
+    state.speedtest_state = 'RUNNING';
+    runBtn.disabled = true;
     initGauge();
 
     try {
@@ -30,55 +67,55 @@ runBtn.addEventListener('click', async () => {
             body: JSON.stringify({ protocol, mode, streams, target, bandwidth, port, units })
         });
 
+        const responseText = await response.text();
+        let responseData = {};
+        if (responseText) responseData = JSON.parse(responseText);
+
         if (!response.ok) {
-            const errorData = await response.json();
-            throw new Error(errorData.error || 'Error starting iPerf3.');
+            throw new Error(responseData.error || `Error starting iPerf3 (HTTP ${response.status}).`);
         }
 
-        let eventSource = new EventSource('/stream_iperf');
+        activeEventSource = new EventSource('/stream_iperf');
 
-        eventSource.onmessage = (event) => {
-            if (parseFloat(event.data) < 0) {
-                document.querySelector(".status").textContent = "Complete";
-                eventSource.close();
-                // return;
+        activeEventSource.onmessage = (event) => {
+            if (Number(event.data) < 0) {
+                finishTest();
+                return;
             }
 
-            const avg = state.bandwidthCount > 0 ? (state.bandwidthSum / state.bandwidthCount).toFixed(2) : 0;
-            if (event.data === "--- TEST COMPLETED ---") {
-                resultEl.textContent += "Test completed successfully.\n";
-                eventSource.close();
+            if (event.data === '--- TEST COMPLETED ---') {
+                resultEl.textContent += 'Test completed successfully.\n';
+                statusEl.textContent = 'Complete';
+                return;
             }
-            else if (event.data === "server is busy"){
-                document.querySelector(".status").textContent = "Server is Busy";
-            }
-            else {
-                let bandwidthValue = parseFloat(event.data);
-                if (!isNaN(bandwidthValue)) {
-                    if (bandwidthValue >= 0) {
-                        updateGauge(bandwidthValue);
-                        state.bandwidthSum += bandwidthValue;
-                        state.bandwidthCount += 1;
-                        if (bandwidthValue > state.maxBandwidth) state.maxBandwidth = bandwidthValue;
 
-                        document.querySelector(".status").textContent = "Running";
-                        resultEl.textContent += event.data + '\n';
-                    } else {
-                        document.querySelector(".status").textContent = "Complete";
-                        document.querySelector(".avg_speed").textContent = `${avg} ${units}`;
-                        document.querySelector(".max_speed").textContent = `${state.maxBandwidth} ${units}`;
-                    }
+            const bandwidthValue = Number.parseFloat(event.data);
+            if (Number.isFinite(bandwidthValue) && bandwidthValue >= 0) {
+                updateGauge(bandwidthValue);
+                state.bandwidthSum += bandwidthValue;
+                state.bandwidthCount += 1;
+                if (bandwidthValue > state.maxBandwidth) {
+                    state.maxBandwidth = bandwidthValue;
+                }
+                statusEl.textContent = 'Running';
+                resultEl.textContent += `${bandwidthValue}\n`;
+            } else {
+                resultEl.textContent += `${event.data}\n`;
+                if (/server is busy/i.test(event.data)) {
+                    statusEl.textContent = 'Server is Busy';
+                } else if (/error|unable|failed|refused|not found/i.test(event.data)) {
+                    statusEl.textContent = 'Error';
                 }
             }
         };
 
-        eventSource.onerror = (error) => {
-            console.error("Stream error:", error);
-            resultEl.textContent = "Error occurred while streaming the output.";
-            eventSource.close();
+        activeEventSource.onerror = () => {
+            finishTest('Error');
+            resultEl.textContent += 'Error occurred while streaming the output.\n';
         };
     } catch (error) {
-        console.error("Stream error:", error);
+        console.error('iPerf3 error:', error);
+        finishTest('Error');
         resultEl.textContent = error.message;
     }
 });

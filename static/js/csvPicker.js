@@ -3,10 +3,46 @@ import state from './state.js';
 const csvUrl = "/proxy/iperf3-csv";
 let csvData = [];
 
+function parseCSV(text) {
+  const rows = [];
+  let row = [];
+  let field = "";
+  let inQuotes = false;
+
+  for (let i = 0; i < text.length; i++) {
+    const char = text[i];
+
+    if (char === '"') {
+      if (inQuotes && text[i + 1] === '"') {
+        field += '"';
+        i++;
+      } else {
+        inQuotes = !inQuotes;
+      }
+    } else if (char === ',' && !inQuotes) {
+      row.push(field.trim());
+      field = "";
+    } else if ((char === '\n' || char === '\r') && !inQuotes) {
+      if (char === '\r' && text[i + 1] === '\n') i++;
+      row.push(field.trim());
+      if (row.some(cell => cell !== "")) rows.push(row);
+      row = [];
+      field = "";
+    } else {
+      field += char;
+    }
+  }
+
+  row.push(field.trim());
+  if (row.some(cell => cell !== "")) rows.push(row);
+  return rows;
+}
+
 async function fetchAndParseCSV(url) {
-  const res = await fetch(url);
-  const text = await res.text();
-  const rows = text.trim().split("\n").map(row => row.split(","));
+  const response = await fetch(url);
+  if (!response.ok) throw new Error("Unable to fetch the public iPerf3 server list.");
+  const rows = parseCSV(await response.text());
+  if (rows.length < 2) throw new Error("The public iPerf3 server list is empty.");
   return rows;
 }
 
@@ -20,12 +56,48 @@ function hidePopup() {
   document.getElementById("popup").style.display = "none";
 }
 
+function firstPort(portValue) {
+  const match = String(portValue).match(/^\s*(\d+)(?:\s*-\s*(\d+))?\s*$/);
+  return match ? match[1] : "5201";
+}
+
+function renderSelectedServer(headers, row) {
+  const selectedDiv = document.getElementById("selectedServer");
+  const wrapper = document.createElement("div");
+  wrapper.className = "bubble-wrap";
+
+  headers.forEach((header, index) => {
+    if (header === "IP/HOST") return;
+
+    const bubble = document.createElement("div");
+    bubble.className = "bubble";
+    bubble.appendChild(document.createTextNode(`${header} : `));
+
+    const value = row[index] || "";
+    if (header === "COUNTRY" && /^[a-z]{2}$/i.test(value)) {
+      const flag = document.createElement("img");
+      flag.src = `https://flagcdn.com/w40/${value.toLowerCase()}.png`;
+      flag.alt = `${value} flag`;
+      flag.style.verticalAlign = "middle";
+      flag.style.height = "16px";
+      bubble.appendChild(flag);
+    } else {
+      bubble.appendChild(document.createTextNode(value));
+    }
+
+    wrapper.appendChild(bubble);
+    wrapper.appendChild(document.createElement("br"));
+  });
+
+  selectedDiv.replaceChildren(wrapper);
+  selectedDiv.style.display = "block";
+}
 
 function populateTable(data) {
   const thead = document.querySelector("#csvTable thead");
   const tbody = document.querySelector("#csvTable tbody");
-  thead.innerHTML = "";
-  tbody.innerHTML = "";
+  thead.replaceChildren();
+  tbody.replaceChildren();
 
   const headers = data[0];
   const rows = data.slice(1);
@@ -38,63 +110,37 @@ function populateTable(data) {
   });
   thead.appendChild(headerRow);
 
-  rows.forEach((row) => {
+  rows.forEach(row => {
     const tr = document.createElement("tr");
     row.forEach(cell => {
-      let displayCell = cell;
-      if (displayCell.includes(' ') && displayCell.startsWith('"') && displayCell.endsWith('"')) {
-        displayCell = displayCell.slice(1, -1);
-      }
       const td = document.createElement("td");
-      td.textContent = displayCell;
+      td.textContent = cell;
       tr.appendChild(td);
     });
+
     tr.addEventListener("click", () => {
-      let selected = "";
-      let dict = {}
-      selected += '<div class="bubble-wrap">'
-      for (let i = 0; i < headers.length; i++) {
-        if (headers[i] != "IP/HOST") {
-          if (headers[i] == "COUNTRY") {
-            const countryCode = row[i].toLowerCase(); // e.g., "dz"
-            selected += `<div class="bubble">${headers[i]} : <img src="https://flagcdn.com/w40/${countryCode}.png" alt="${row[i]} flag" style="vertical-align: middle; height: 16px;"></div><br>`;
-          }
-          else {
-            selected += `<div class="bubble">${headers[i]} : ${row[i]}</div><br>`;
+      const selected = {};
+      headers.forEach((header, index) => {
+        selected[header] = row[index] || "";
+      });
 
-          }
-        }
-        dict[headers[i]] = row[i]
-      }
-      selected += '</div>'
-
-      console.log(dict)
-      state.ip = dict["IP/HOST"]
-      if (dict["PORT"].includes('-')) {
-        let port = dict["PORT"]
-        let parts = port.split('-');
-        state.port = parts[0]
-      }
-      else {
-        state.port = dict["PORT"]
-      }
-      document.getElementById('target').value = state.ip;
-      document.getElementById('port').value = state.port;
-      const selectedDiv = document.getElementById("selectedServer");
-      selectedDiv.innerHTML = selected;
-      selectedDiv.style.display = "block";
+      state.ip = selected["IP/HOST"];
+      state.port = firstPort(selected["PORT"]);
+      document.getElementById("target").value = state.ip;
+      document.getElementById("port").value = state.port;
+      renderSelectedServer(headers, row);
       hidePopup();
     });
+
     tbody.appendChild(tr);
   });
 }
 
 function filterTable(query) {
-  const tbody = document.querySelector("#csvTable tbody");
-  const rows = tbody.querySelectorAll("tr");
+  const rows = document.querySelectorAll("#csvTable tbody tr");
+  const normalizedQuery = query.toLowerCase();
   rows.forEach(row => {
-    const text = row.textContent.toLowerCase();
-    row.style.display = text.includes(query.toLowerCase()) ? "" : "none";
+    row.style.display = row.textContent.toLowerCase().includes(normalizedQuery) ? "" : "none";
   });
 }
 
@@ -109,19 +155,25 @@ function initializeCSVPicker() {
   }
 
   openBtn.addEventListener("click", async () => {
-    if (csvData.length === 0) {
-      csvData = await fetchAndParseCSV(csvUrl);
+    openBtn.disabled = true;
+    try {
+      if (csvData.length === 0) csvData = await fetchAndParseCSV(csvUrl);
+      populateTable(csvData);
+      searchInput.value = "";
+      filterTable("");
+      showPopup();
+    } catch (error) {
+      alert(error.message);
+    } finally {
+      openBtn.disabled = false;
     }
-    populateTable(csvData);
-    showPopup();
   });
 
-  searchInput.addEventListener("input", (e) => {
-    filterTable(e.target.value);
-  });
-
+  searchInput.addEventListener("input", event => filterTable(event.target.value));
   overlay.addEventListener("click", hidePopup);
+  document.addEventListener("keydown", event => {
+    if (event.key === "Escape") hidePopup();
+  });
 }
 
-// Export the init function
 export { initializeCSVPicker };

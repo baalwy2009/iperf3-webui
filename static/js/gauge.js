@@ -18,7 +18,7 @@ function initGauge() {
             fractionDigits: 0
         },
 
-        percentColors: [[0.0, "getCSSVariable('--speedometer_gradient_1')"], [0.50, getCSSVariable('--speedometer_gradient_2')], [1.0, getCSSVariable('--speedometer_gradient_3')]],
+        percentColors: [[0.0, getCSSVariable('--speedometer_gradient_1')], [0.50, getCSSVariable('--speedometer_gradient_2')], [1.0, getCSSVariable('--speedometer_gradient_3')]],
         limitMax: false,
         limitMin: false,
         highDpiSupport: true,
@@ -33,6 +33,10 @@ function initGauge() {
 }
 
 function updateGauge(value) {
+    if (!gauge) return;
+    value = Number.parseFloat(value);
+    if (!Number.isFinite(value) || value < 0) return;
+
     if (value > gauge.maxValue || value < gauge.maxValue / 5) {
         let newMax = value > 0 ? value * 1.2 : 1;
 

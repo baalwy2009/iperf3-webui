@@ -105,6 +105,22 @@ Now access the Web UI at 👉 http://localhost:5000 from your browser.
 - Set **streams** and **units** if needed.
 - Click **Run iPerf3** and watch live results!
 
+### Multiple network interfaces and subnets
+
+The local iPerf3 server no longer depends on a hard-coded IP address. In **iperf3 Server Control**, choose one of these options:
+
+- **All IPv4 interfaces (`0.0.0.0`)** to accept connections on every local IPv4 interface.
+- A specific interface address, such as `192.168.10.203` or `192.168.105.203`.
+- Change **Server Port** if port `5201` is already in use.
+
+A client on another subnet, for example `192.168.105.0/24`, can connect only when:
+
+1. The computer has a reachable IP address in that subnet, or a router provides a route between the subnets.
+2. Windows Firewall or the network firewall allows inbound TCP traffic on the selected iPerf3 port.
+3. The client uses the server IP address that is reachable from its subnet.
+
+Binding to `0.0.0.0` does not create routing between subnets. The iPerf3 client still runs on the computer hosting Flask; a phone browser is only a remote control for that computer.
+
 ---
 
 ## 🎨 Theme Customization with env.yaml
