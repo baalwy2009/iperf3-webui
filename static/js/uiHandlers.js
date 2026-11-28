@@ -1,62 +1,78 @@
-import state from './state.js';
+function updateServerStatus() {
+    fetch('/iperf_server_status')
+        .then(response => response.json())
+        .then(data => {
+            const isRunning = data.running;
+            
+            // Update button states
+            document.getElementById('startServerBtn').disabled = isRunning;
+            document.getElementById('stopServerBtn').disabled = !isRunning;
+            document.getElementById('restartServerBtn').disabled = !isRunning;
+            
+            // Update status indicator
+            const dot = document.querySelector('.status-dot');
+            const text = document.querySelector('.status-text');
+            if (isRunning) {
+                dot.classList.remove('status-stopped');
+                dot.classList.add('status-running');
+                text.textContent = 'iPerf3 Server: Running';
+            } else {
+                dot.classList.remove('status-running');
+                dot.classList.add('status-stopped');
+                text.textContent = 'iPerf3 Server: Stopped';
+            }
+        })
+        .catch(error => {
+            console.error('Error fetching server status:', error);
+        });
+}
 
-document.getElementById('target').addEventListener('input', () => {
-    state.ip = document.getElementById('target').value;
-    // console.log('Updated IP:', state.ip);
+// Server control button handlers
+document.getElementById('startServerBtn').addEventListener('click', async () => {
+    try {
+        const response = await fetch('/start_iperf_server', { method: 'POST' });
+        const data = await response.json();
+        if (response.ok) {
+            updateServerStatus();
+        } else {
+            alert(data.error || 'Failed to start server');
+        }
+    } catch (error) {
+        alert('Error starting server: ' + error.message);
+    }
 });
 
-document.getElementById('port').addEventListener('input', () => {
-    state.port = document.getElementById('port').value;
-    // console.log('Updated port:', state.port);
+document.getElementById('stopServerBtn').addEventListener('click', async () => {
+    try {
+        const response = await fetch('/stop_iperf_server', { method: 'POST' });
+        const data = await response.json();
+        if (response.ok) {
+            updateServerStatus();
+        } else {
+            alert(data.error || 'Failed to stop server');
+        }
+    } catch (error) {
+        alert('Error stopping server: ' + error.message);
+    }
 });
 
-document.getElementById('streams').addEventListener('input', () => {
-    state.streams = document.getElementById('streams').value;
-    // console.log('Updated streams:', state.streams);
+document.getElementById('restartServerBtn').addEventListener('click', async () => {
+    try {
+        await fetch('/stop_iperf_server', { method: 'POST' });
+        await new Promise(r => setTimeout(r, 500));
+        const response = await fetch('/start_iperf_server', { method: 'POST' });
+        const data = await response.json();
+        if (response.ok) {
+            updateServerStatus();
+        } else {
+            alert(data.error || 'Failed to restart server');
+        }
+    } catch (error) {
+        alert('Error restarting server: ' + error.message);
+    }
 });
 
-document.getElementById('bandwidth').addEventListener('input', () => {
-    state.bandwidth = document.getElementById('bandwidth').value;
-    // console.log('Updated bandwidth:', state.bandwidth);
-});
-
-
-
-document.getElementById('uploadBtn').addEventListener('click', () => {
-    document.getElementById('uploadBtn').classList.add('active');
-    document.getElementById('downloadBtn').classList.remove('active');
-    state.mode = 'upload';
-    console.log('Selected mode: Upload');
-});
-
-document.getElementById('downloadBtn').addEventListener('click', () => {
-    document.getElementById('downloadBtn').classList.add('active');
-    document.getElementById('uploadBtn').classList.remove('active');
-    state.mode = 'download';
-    console.log('Selected mode: Download');
-});
-
-document.getElementById('tcpBtn').addEventListener('click', () => {
-    document.getElementById('tcpBtn').classList.add('active');
-    document.getElementById('udpBtn').classList.remove('active');
-    state.protocol = 'tcp';
-    document.getElementById('bandwidth-field').style.display = 'none';
-});
-
-document.getElementById('udpBtn').addEventListener('click', () => {
-    document.getElementById('udpBtn').classList.add('active');
-    document.getElementById('tcpBtn').classList.remove('active');
-    state.protocol = 'udp';
-    document.getElementById('bandwidth-field').style.display = '';
-});
-
-['Kbits', 'Mbits', 'Gbits'].forEach(unit => {
-    document.getElementById(unit).addEventListener('click', () => {
-        ['Kbits', 'Mbits', 'Gbits'].forEach(u => document.getElementById(u).classList.remove('active'));
-        document.getElementById(unit).classList.add('active');
-
-        state.units = unit.replace('bits', 'bps');
-        document.querySelector(".units").textContent = unit.replace('bits', 'bps');
-        console.log(`Selected units: ${state.units.replace('bits', 'bps')}`);
-    });
+// Initialize server status on page load
+window.addEventListener('DOMContentLoaded', () => {
+    updateServerStatus();
 });

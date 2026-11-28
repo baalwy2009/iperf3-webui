@@ -17,6 +17,9 @@ SUM_values = []
 output_lines = []
 streams = 0
 selected_unit = "Mbps"
+iperf_process = None
+iperf_process = None
+iperf_process = None
 
 def convert_bandwidth(value, target_unit="Gbps"):
     print(value)
@@ -103,11 +106,11 @@ def proxy_csv():
 def run_iperf():
     global output_lines, streams, selected_unit
     output_lines = []
-
+    
     data = request.get_json()
     if not data:
         return jsonify({"error": "Invalid input: No JSON provided"}), 400
-
+    
     protocol = data.get("protocol")
     mode = data.get("mode")
     streams = data.get("streams", 1)
@@ -118,13 +121,13 @@ def run_iperf():
     print("DEBUG",protocol,mode,streams,target,bandwidth,port,selected_unit)
     if not target:
         return jsonify({"error": "Target is required."}), 400
-
+    
     if protocol not in ["tcp", "udp"]:
         return jsonify({"error": 'Invalid protocol. Must be "tcp" or "udp".'}), 400
-
+    
     if streams == "0":
         return jsonify({"error": "Streams must be a positive integer."}), 400
-
+    
     # Run iperf3 in a separate thread to avoid blocking the main thread
     def start_iperf():
         cmd = ["iperf3", "-c", target, "-p", str(port), "-P", str(streams)]
@@ -156,11 +159,219 @@ def run_iperf():
             time.sleep(0.1)
         print("out of loop")
         process.wait()
-
+    
     # Start the iperf3 process in a background thread
     threading.Thread(target=start_iperf).start()
-
+    
     return jsonify({"status": "iperf3 started"}), 200
+
+@app.route("/start_iperf_server", methods=["POST"])
+def start_iperf_server():
+    global iperf_process
+    if iperf_process and iperf_process.poll() is None:
+        return jsonify({"error": "Server already running"}), 400
+    
+    # Start iperf3 server (iperf3 -s) binding to 192.168.10.203
+    cmd = ["iperf3", "-s", "-B", "192.168.10.203"]
+    iperf_process = subprocess.Popen(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        bufsize=1,
+    )
+    return jsonify({"status": "iperf3 server started"}), 200
+
+@app.route("/stop_iperf_server", methods=["POST"])
+def stop_iperf_server():
+    global iperf_process
+    if iperf_process and iperf_process.poll() is not None:
+        return jsonify({"error": "Server not running"}), 400
+    
+    if iperf_process:
+        iperf_process.terminate()
+        iperf_process.wait()
+iperf_process = None
+
+@app.route("/iperf_server_status", methods=["GET"])
+def iperf_server_status():
+    global iperf_process
+    if iperf_process and iperf_process.poll() is None:
+        return jsonify({"running": True})
+    else:
+        return jsonify({"running": False})
+
+@app.route("/network_interfaces", methods=["GET"])
+def network_interfaces():
+    import psutil
+    interfaces = []
+    addrs = psutil.net_if_addrs()
+    stats = psutil.net_if_stats()
+    for iface, addr_list in addrs.items():
+        iface_info = {"name": iface, "ips": [], "isup": False}
+        if iface in stats:
+            iface_info["isup"] = stats[iface].isup
+        for addr in addr_list:
+            if addr.family == 2:  # AF_INET (IPv4)
+                iface_info["ips"].append({
+                    "ip": addr.address,
+                    "netmask": addr.netmask
+                })
+        if iface_info["ips"]:
+            interfaces.append(iface_info)
+    return jsonify({"interfaces": interfaces})
+
+@app.route("/network_interfaces", methods=["GET"])
+def network_interfaces():
+    import psutil
+    interfaces = []
+    addrs = psutil.net_if_addrs()
+    stats = psutil.net_if_stats()
+    for iface, addr_list in addrs.items():
+        iface_info = {"name": iface, "ips": [], "isup": False}
+        if iface in stats:
+            iface_info["isup"] = stats[iface].isup
+        for addr in addr_list:
+            if addr.family == 2:  # AF_INET (IPv4)
+                iface_info["ips"].append({
+                    "ip": addr.address,
+                    "netmask": addr.netmask
+                })
+        if iface_info["ips"]:
+            interfaces.append(iface_info)
+    return jsonify({"interfaces": interfaces})
+    return jsonify({"status": "iperf3 server stopped"}), 200
+
+@app.route("/stream_iperf", methods=["GET"])
+def stream_iperf():
+    def generate_output():
+        global output_lines, streams, selected_unit, iperf_process
+        process_done = False  # Track process completion
+        if streams == 1:
+            while True:
+                if not output_lines:
+                    if process_done:
+                        break
+                    time.sleep(0.1)
+                    continue
+                
+                if output_lines:
+                    if "out-of-order" in output_lines[0]:
+                        print(f"--- TEST COMPLETED ---\n\n")
+                        yield f"data: -1\n\n"
+                        
+                        process_done = True  # Mark process as done
+                        break
+                    
+                    output_line = output_lines[0]
+                    print("debug if: ", output_line)
+                    bandwidth_match = re.search(bandwidth_pattern, output_line)
+                    if "[SUM]" in output_line and "bits/sec" in output_line:
+                        if bandwidth_match:
+                            sum_str = bandwidth_match.group(0)
+                            sum_g = convert_bandwidth(sum_str, selected_unit)
+                            SUM_values.append(sum_g)
+                            print("hold on to old value")
+                            print(f"data: {sum_g}\n\n")
+                            yield f"data: {sum_g}\n\n"
+                    
+                    else:
+                        if bandwidth_match:
+                            speed_str = bandwidth_match.group(0)
+                            speed_g = convert_bandwidth(speed_str, selected_unit)
+                            print(f"data: {speed_g}\n\n")
+                            yield f"data: {speed_g}\n\n"
+                            bandwidth_values.append(speed_g)
+                        
+                        elif "iperf Done" in output_line:
+                            print(f"--- TEST COMPLETED ---\n\n")
+                            yield f"--- TEST COMPLETED ---\n\n"
+                            yield f"data: -1\n\n"
+                            process_done = True  # Mark process as done
+                        
+                        elif (
+                            "- - -" in output_line
+                            or "[ ID] Interval           Transfer" in output_line
+                            or "sender" in output_line
+                            or not output_line.strip()
+                        ):
+                            if bandwidth_values:
+                                print(f"data: {bandwidth_values[-1]}\n\n")
+                                yield f"data: {bandwidth_values[-1]}\n\n"
+                            
+                            elif process_done:  # Exit the generator when done
+                                print(f"--- TEST COMPLETED ---\n\n")
+                                yield f"data: -1\n\n"
+                                break
+                        
+                        else:
+                            print(f"data: {0}\n\n")
+                            yield f"data: {0}\n\n"
+                            bandwidth_values.append(0)
+                    
+                    if output_lines:
+                        output_lines.pop(0)
+                
+                if SUM_values:
+                    yield f"data: {SUM_values[-1]}\n\n"
+            
+            if SUM_values:
+                yield f"data: {SUM_values[-1]}\n\n"
+        
+        else:
+            while True:
+                if not output_lines:
+                    if process_done:
+                        break
+                    time.sleep(0.1)
+                    continue
+                
+                if output_lines:
+                    if "out-of-order" in output_lines[0]:
+                        print(f"--- TEST COMPLETED ---\n\n")
+                        yield f"data: -1\n\n"
+                        
+                        process_done = True  # Mark process as done
+                        break
+                    
+                    output_line = output_lines[0]
+                    # print("debug else: ", output_line)
+                    
+                    if "server is busy" in output_line or "unable to send control message" in output_line:
+                        print("data: server is busy\n\n")
+                        yield f"data: server is busy\n\n"
+                    
+                    bandwidth_match = re.search(bandwidth_pattern, output_line)
+                    if (
+                        "[SUM]" in output_line
+                        and "bits/sec" in output_line
+                        and "sender" not in output_line
+                    ):
+                        if bandwidth_match:
+                            sum_str = bandwidth_match.group(0)
+                            sum_g = convert_bandwidth(sum_str, selected_unit)
+                            SUM_values.append(sum_g)
+                            print(f"data: {sum_g}\n\n")
+                            yield f"data: {sum_g}\n\n"
+                    
+                    elif "iperf Done" in output_line:
+                        print(f"--- TEST COMPLETED ---\n\n")
+                        yield f"data: -1\n\n"
+                        process_done = True  # Mark process as done
+                    
+                    elif process_done:  # Exit the generator when done
+                        break
+                    
+                    if output_lines:
+                        output_lines.pop(0)
+                
+                if SUM_values:
+                    yield f"data: {SUM_values[-1]}\n\n"
+        
+        if SUM_values:
+            yield f"data: {SUM_values[-1]}\n\n"
+    
+    return Response(generate_output(), content_type="text/event-stream")
 
 
 @app.route("/stream_iperf", methods=["GET"])
