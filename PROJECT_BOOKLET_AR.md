@@ -7,7 +7,7 @@
 - **الترخيص:** MIT مع اشتراط نسب العمل إلى المؤلف.
 - **طبيعة التخزين:** في الذاكرة فقط؛ لا توجد قاعدة بيانات.
 
-> **حالة التشغيل:** تم إصلاح تكرار المسارات، واستجابة Stop، وربط حقول الواجهة، وقراءة الإصدار على Windows، وإضافة اختيار عنوان الاستماع ومنفذ خادم iPerf3. أصبح `run.py` يشغّل واجهة الويب وخادم iPerf3 معًا بأمر واحد عبر الأنظمة، مع إبقاء التحكم بالخادم والاختبارات من المتصفح.
+> **حالة التشغيل:** تم إصلاح تكرار المسارات، واستجابة Stop، وربط حقول الواجهة، وقراءة الإصدار على Windows، وإضافة اختيار عنوان الاستماع ومنفذ خادم iPerf3. أصبح `run.py` يشغّل واجهة الويب وخادم iPerf3 معًا بأمر واحد عبر الأنظمة، مع إبقاء التحكم بالخادم والاختبارات من المتصفح. كما أصبح صندوق Output يعرض أسطر iPerf3 الأصلية مرتبة بدل عرض قيم السرعة كأرقام منفصلة.
 
 ## فهرس المحتويات
 
@@ -180,8 +180,8 @@ Browser
 6. تُقرأ مخرجات iPerf3 سطرًا بسطر.
 7. تُضاف الأسطر إلى `output_lines`.
 8. يفتح المتصفح `EventSource` مع `/stream_iperf`.
-9. يستخرج المسار قيم السرعة ويرسلها عبر SSE.
-10. تحدّث الواجهة العدّاد والإحصاءات والسجل.
+9. يرسل المسار الأسطر الخام عبر حدث SSE باسم `line`، وقيم السرعة عبر أحداث `data`.
+10. تعرض الواجهة سجل iPerf3 المرتب، وتحدّث العدّاد والإحصاءات من القيم الرقمية.
 
 ---
 
@@ -337,36 +337,40 @@ python3 run.py --no-iperf-server
 - `1 Gbps = 1,000,000,000 bps`
 - `1 Gbps = 1000 Mbps` وليست `1024 Mbps`.
 
-تُرسل كل قيمة سرعة مطابقة بالوحدة المختارة. لا تزال القيم تشمل سطور متعددة وقد تؤثر على المتوسط التقريبي في الواجهة.
+تُرسل كل سطر خام عبر حدث `line`. إذا احتوى السطر على قيمة سرعة، تُرسل أيضًا قيمة رقمية محوّلة بالوحدة المختارة لتحديث العدّاد والإحصاءات. لا تزال القيم تشمل سطور متعددة وقد تؤثر على المتوسط التقريبي في الواجهة.
 
 ### 8.6 مسار `/stream_iperf`
 
-يعيد `text/event-stream` ويستهلك الأسطر من `output_lines`.
+يعيد `text/event-stream` ويستهلك الأسطر من `output_lines`. تُرسل الأسطر الخام في أحداث مسماة، بينما تبقى القيم الرقمية في أحداث `data` الافتراضية.
 
-الأحداث:
+مثال:
 
 ```text
-data: 123.45
+event: line
+data: [ ID] Interval           Transfer     Bitrate
 
-data: 0
+event: line
+data: [  5]   0.00-1.00   sec  1.00 MBytes  8.38 Mbits/sec
+
+data: 8.38
+
+event: line
+data: [SUM]   0.00-1.00   sec  8.50 MBytes  71.2 Mbits/sec
+
+data: 71.2
+
+event: line
+data: iperf Done.
 
 data: -1
-
-data: server is busy
-```
-
-توجد أيضًا رسالة:
-
-```text
---- TEST COMPLETED ---
 ```
 
 الدلالة:
 
-- `-1`: انتهاء.
-- `server is busy`: الخادم مشغول.
-- عدد غير سالب: سرعة بالوحدة المختارة.
-- `0`: قد يعني عدم وجود سرعة في السطر.
+- حدث `line`: سطر أصلي من iPerf3، ويُعرض في صندوق Output.
+- `data: -1`: انتهاء البث.
+- عدد غير سالب في `data`: سرعة بالوحدة المختارة، يُستخدم للعدّاد والإحصاءات.
+- `0`: سرعة صفرية أو قيمة محوّلة صغيرة.
 
 ينتهي البث عند وصول `test_done` بعد تصريف كل الأسطر، ثم يرسل `data: -1`. لذلك لا يعود البث معلقًا إذا انتهت العملية بخطأ. تبقى الحالة مشتركة ومصممة لمستهلك واحد.
 
@@ -748,7 +752,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\manage_windows_autosta
 - بعد بدء المشروع يمكن التحكم بخادم iPerf3 من المتصفح.
 - عند نقل المشروع إلى مجلد آخر، يجب إعادة تشغيل أداة التفعيل لتحديث مسار الاختصار.
 
-### 11.7 OpenWrt وخطأ Network unreachable
+### 11.7 OpenWrt وMikroTik: التوجيه بين الرينجات وإصلاح Network unreachable
 
 تثبيت iPerf3 على OpenWrt:
 
@@ -757,29 +761,219 @@ opkg update
 opkg install iperf3
 ```
 
-رسالة `Network unreachable` تعني أن جهاز OpenWrt لا يجد مسارًا إلى `192.168.10.203`. لا تعني أن خادم iPerf3 متوقف أو أن المنفذ محجوب؛ عادةً يظهر مهلة أو رفض اتصال في حالات الخادم والجدار الناري.
+#### أ. التصور الموثّق
 
-للتحقق:
+| الجهاز | العنوان | الدور |
+|---|---|---|
+| الكمبيوتر | `192.168.10.203/24` | يشغّل واجهة الويب وخادم iPerf3 |
+| MikroTik | `192.168.10.1/24` | بوابة شبكة الكمبيوتر |
+| MikroTik | `192.168.103.1/24` | بوابة شبكة OpenWrt |
+| OpenWrt KT-305H-103 | `192.168.103.223/24` على `br-lan` | عميل iPerf3 |
+
+يجب التحقق من العناوين الفعلية وواجهاتها من MikroTik؛ الجدول السابق يمثل البيئة التي نجح فيها الاختبار.
+
+رسالة `Network unreachable` تعني أن OpenWrt لا يجد مسارًا إلى `192.168.10.203`. لا تعني أن خادم iPerf3 متوقف أو أن المنفذ محجوب؛ عادةً يظهر مهلة أو رفض اتصال في حالات الخادم والجدار الناري.
+
+في التشخيص الموثّق كان MikroTik يستطيع إرسال ping إلى الكمبيوتر وإلى OpenWrt، بينما كان جدول التوجيه في OpenWrt يحتوي على مسار متصل واحد فقط:
+
+```text
+192.168.103.0/24 dev br-lan proto kernel scope link src 192.168.103.223
+```
+
+ولذلك كانت أوامر ping وiPerf3 من OpenWrt نحو `192.168.10.1` و`192.168.10.203` ترجع `Network unreachable`.
+
+#### ب. Hotspot bypass لا ينشئ توجيهًا
+
+قاعدة MikroTik من النوع `type=bypassed` تتجاوز تسجيل الدخول إلى Hotspot فقط. لا تنشئ مسارًا بين `192.168.103.0/24` و`192.168.10.0/24`، ولا تفتح المنفذ `5201` تلقائيًا.
+
+مثال:
+
+```routeros
+/ip hotspot ip-binding
+add mac-address="AA:BB:CC:DD:EE:FF" type=bypassed comment="PC"
+add mac-address="50:46:AE:8D:49:CD" type=bypassed comment="OpenWrt"
+```
+
+استخدم عنوان MAC الذي يراه MikroTik فعلًا. عنوان `br-lan` الموثّق في OpenWrt هو `50:46:AE:8D:49:CD`، لكن العنوان الظاهر قد يختلف إذا كان الاتصال عبر منفذ سلكي أو لاسلكي آخر. تحقق منه من:
+
+```routeros
+/ip hotspot hosts print
+/ip hotspot ip-binding print
+```
+
+#### ج. التحقق من MikroTik
+
+```routeros
+/ip address print
+/ip route print
+```
+
+يجب أن يرى MikroTik مسارين متصلين على الأقل:
+
+```text
+DAC 192.168.10.0/24
+DAC 192.168.103.0/24
+```
+
+اختبر من MikroTik:
+
+```routeros
+/ping 192.168.10.203
+/ping 192.168.103.223
+```
+
+نجاح ping من MikroTik لا يعني أن OpenWrt يعرف طريق العودة؛ يجب اختبار OpenWrt أيضًا.
+
+#### د. المسار المؤقت على OpenWrt
+
+لإضافة مسار إلى شبكة الكمبيوتر فقط:
 
 ```sh
-ip addr show
+ip route add 192.168.10.0/24 via 192.168.103.1 dev br-lan
+```
+
+هذا الأمر **مؤقت**؛ يحذفه reboot أو `/etc/init.d/network restart`، ولا يُحفظ في ملف. يجب أن تكون `192.168.103.1` عنوان MikroTik الموجود على نفس شبكة OpenWrt، وليس بوابة الكمبيوتر `192.168.10.1`.
+
+بعد إضافته يجب أن يصبح `ip route` كالتالي:
+
+```text
+192.168.10.0/24 via 192.168.103.1 dev br-lan
+192.168.103.0/24 dev br-lan proto kernel scope link src 192.168.103.223
+```
+
+ثم اختبر بالترتيب:
+
+```sh
+ip route
+ping -c 3 192.168.103.1
+ping -c 3 192.168.10.1
+ping -c 3 192.168.10.203
+iperf3 -c 192.168.10.203 -p 5201
+```
+
+#### هـ. حفظ المسار دائمًا بأوامر UCI
+
+```sh
+r=$(uci add network route)
+uci set network.$r.interface='lan'
+uci set network.$r.target='192.168.10.0'
+uci set network.$r.netmask='255.255.255.0'
+uci set network.$r.gateway='192.168.103.1'
+uci commit network
+/etc/init.d/network restart
+```
+
+يُحفظ الإعداد في:
+
+```text
+/etc/config/network
+```
+
+استخدم `lan` لأنها الواجهة المنطقية في UCI، بينما `br-lan` اسم واجهة Kernel. إذا كان اسم قسم الشبكة مختلفًا في جهازك، استخرج الأسماء من:
+
+```sh
+uci show network
+```
+
+#### و. حفظ المسار دائمًا من LuCI
+
+```text
+Network → Routing → Static Routes
+```
+
+قد يظهر الاسم في بعض الإصدارات:
+
+```text
+Network → Routing → Static IPv4 Routes
+```
+
+اضغط Add وأدخل:
+
+| الحقل | القيمة |
+|---|---|
+| Name | `to_pc_network` |
+| Interface | `LAN` |
+| Destination / Target | `192.168.10.0` |
+| Netmask | `255.255.255.0` |
+| Gateway | `192.168.103.1` |
+| Metric | `0` |
+| Disabled | غير محدد |
+
+إذا قبل حقل Destination صيغة CIDR، استخدم:
+
+```text
+192.168.10.0/24
+```
+
+ثم اضغط `Save & Apply`.
+
+#### ز. الفرق بين المسار الثابت والبوابة الافتراضية
+
+المسار الثابت السابق يخص `192.168.10.0/24` فقط. إذا أردت وصول OpenWrt إلى الإنترنت وبقية الشبكات أيضًا، اضبط البوابة الافتراضية في:
+
+```text
+Network → Interfaces → LAN → Edit → Advanced Settings
+```
+
+الGateway وDNS:
+
+```text
+192.168.103.1
+```
+
+أو بأوامر UCI، بافتراض أن قسم الواجهة اسمه `lan`:
+
+```sh
+uci set network.lan.gateway='192.168.103.1'
+uci set network.lan.dns='192.168.103.1'
+uci commit network
+/etc/init.d/network restart
+```
+
+لا تجعل بوابة OpenWrt هي `192.168.10.1` ما دام عنوانه `192.168.103.223/24`؛ البوابة يجب أن تكون على شبكته المباشرة.
+
+#### ح. قواعد جدار الحماية على MikroTik
+
+بعد نجاح ping، إذا فشل iPerf3 تحقق من قواعد `forward`. ضع قواعد القبول قبل أي قاعدة `drop` أو `reject` في نفس السلسلة.
+
+TCP:
+
+```routeros
+/ip firewall filter
+add chain=forward action=accept comment="OpenWrt to PC iPerf3 TCP" src-address=192.168.103.223 dst-address=192.168.10.203 protocol=tcp dst-port=5201 connection-state=new,established,related
+add chain=forward action=accept comment="PC replies to OpenWrt TCP" src-address=192.168.10.203 dst-address=192.168.103.223 protocol=tcp src-port=5201 connection-state=established,related
+```
+
+UDP:
+
+```routeros
+/ip firewall filter
+add chain=forward action=accept comment="OpenWrt to PC iPerf3 UDP" src-address=192.168.103.223 dst-address=192.168.10.203 protocol=udp dst-port=5201
+add chain=forward action=accept comment="PC replies to OpenWrt UDP" src-address=192.168.10.203 dst-address=192.168.103.223 protocol=udp src-port=5201
+```
+
+إذا ظلت القواعد لا تعمل، تحقق من ترتيبها ومن وجود FastTrack أو قواعد Hotspot أخرى تمنع المرور.
+
+#### ط. التحقق بعد إعادة التشغيل
+
+بعد حفظ المسار الثابت، أعد تشغيل OpenWrt ثم نفّذ:
+
+```sh
 ip route
 ping -c 3 192.168.10.203
+iperf3 -c 192.168.10.203 -p 5201
 ```
 
-الحلول الممكنة:
+تفسير سريع للنتائج:
 
-- توصيل جهاز OpenWrt بالشبكة التي تحتوي على `192.168.10.203`.
-- إضافة واجهة أو عنوان ثانٍ للكمبيوتر داخل رينج OpenWrt، ثم استهداف ذلك العنوان.
-- توفير راوتر يوجّه بين الرينجين، مع مسار عودة من الكمبيوتر إلى شبكة OpenWrt.
+| النتيجة | المعنى |
+|---|---|
+| `Network unreachable` | لا يزال المسار أو البوابة غير صحيحين |
+| ping succeeds but iPerf3 times out | مسار موجود؛ افحص جدار الحماية والمنفذ |
+| `Connection refused` | لا توجد خدمة iPerf3 تستمع على المنفذ المحدد |
+| iPerf3 completes | التوجيه والمنفذ يعملان |
 
-إذا كان `192.168.105.1` بوابة تعرف مسار `192.168.10.0/24`، يمكن إضافة مسار مؤقت على OpenWrt:
-
-```sh
-ip route add 192.168.10.0/24 via 192.168.105.1
-```
-
-يجب استبدال البوابة بالعنوان الحقيقي. Access Point الذي يعمل كجسر Layer-2 فقط لا يوفر التوجيه. بعد نجاح المسار، يجب السماح بالمنفذ TCP `5201`، وكذلك UDP `5201` لاختبارات UDP.
+في البيئة الموثقة نجح الاختبار بعد إضافة المسار، وكانت النتيجة النهائية نحو `18.6 Mbits/sec` للـsender و`18.0 Mbits/sec` للـreceiver. هذا يؤكد أن المشكلة كانت في التوجيه على OpenWrt، وليست في خادم iPerf3.
 
 ---
 
@@ -828,11 +1022,21 @@ Accept: text/event-stream
 ```
 
 ```text
-data: 0
+event: line
+data: [ ID] Interval           Transfer     Bitrate
 
-data: 82.31
+event: line
+data: [  5]   0.00-1.00   sec  1.00 MBytes  8.38 Mbits/sec
 
-data: 105.74
+data: 8.38
+
+event: line
+data: [SUM]   0.00-1.00   sec  8.50 MBytes  71.2 Mbits/sec
+
+data: 71.2
+
+event: line
+data: iperf Done.
 
 data: -1
 ```
@@ -841,6 +1045,14 @@ data: -1
 
 ```javascript
 const eventSource = new EventSource('/stream_iperf');
+
+eventSource.addEventListener('line', (event) => {
+    console.log(event.data);
+});
+
+eventSource.onmessage = (event) => {
+    if (event.data === '-1') eventSource.close();
+};
 ```
 
 ### 12.3 حالة الخادم

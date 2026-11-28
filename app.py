@@ -204,7 +204,8 @@ def read_iperf_output(process):
     try:
         for output in iter(process.stdout.readline, ""):
             if output:
-                output_lines.append(output.strip())
+                for line in output.replace("\r", "\n").splitlines():
+                    output_lines.append(line.strip())
         process.wait()
     except Exception as error:
         output_lines.append(f"iperf3 error: {error}")
@@ -376,10 +377,7 @@ def stream_iperf():
                 if bandwidth_match:
                     value = convert_bandwidth(bandwidth_match.group(0), selected_unit)
                     yield f"data: {value}\n\n"
-                elif "iperf Done" in output_line:
-                    yield "data: --- TEST COMPLETED ---\n\n"
-                else:
-                    yield f"data: {output_line}\n\n"
+                yield f"event: line\ndata: {output_line}\n\n"
                 continue
 
             if test_done.is_set():

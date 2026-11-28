@@ -9,6 +9,11 @@ const maxEl = document.querySelector('.max_speed');
 const unitsEl = document.querySelector('.units');
 let activeEventSource = null;
 
+function appendOutputLine(line) {
+    resultEl.textContent += `${line}\n`;
+    resultEl.scrollTop = resultEl.scrollHeight;
+}
+
 function showFinalStats() {
     const average = state.bandwidthCount > 0
         ? (state.bandwidthSum / state.bandwidthCount).toFixed(2)
@@ -78,36 +83,36 @@ runBtn.addEventListener('click', async () => {
         activeEventSource = new EventSource('/stream_iperf');
 
         activeEventSource.onmessage = (event) => {
-            if (Number(event.data) < 0) {
+            const bandwidthValue = Number(event.data);
+            if (event.data === '-1' || bandwidthValue < 0) {
                 finishTest();
                 return;
             }
 
-            if (event.data === '--- TEST COMPLETED ---') {
-                resultEl.textContent += 'Test completed successfully.\n';
-                statusEl.textContent = 'Complete';
+            if (!Number.isFinite(bandwidthValue) || event.data.trim() === '') {
+                appendOutputLine(event.data);
                 return;
             }
 
-            const bandwidthValue = Number.parseFloat(event.data);
-            if (Number.isFinite(bandwidthValue) && bandwidthValue >= 0) {
-                updateGauge(bandwidthValue);
-                state.bandwidthSum += bandwidthValue;
-                state.bandwidthCount += 1;
-                if (bandwidthValue > state.maxBandwidth) {
-                    state.maxBandwidth = bandwidthValue;
-                }
-                statusEl.textContent = 'Running';
-                resultEl.textContent += `${bandwidthValue}\n`;
-            } else {
-                resultEl.textContent += `${event.data}\n`;
-                if (/server is busy/i.test(event.data)) {
-                    statusEl.textContent = 'Server is Busy';
-                } else if (/error|unable|failed|refused|not found/i.test(event.data)) {
-                    statusEl.textContent = 'Error';
-                }
+            updateGauge(bandwidthValue);
+            state.bandwidthSum += bandwidthValue;
+            state.bandwidthCount += 1;
+            if (bandwidthValue > state.maxBandwidth) {
+                state.maxBandwidth = bandwidthValue;
             }
+            statusEl.textContent = 'Running';
         };
+
+        activeEventSource.addEventListener('line', (event) => {
+            appendOutputLine(event.data);
+            if (/server is busy/i.test(event.data)) {
+                statusEl.textContent = 'Server is Busy';
+            } else if (/iperf Done/i.test(event.data)) {
+                statusEl.textContent = 'Complete';
+            } else if (/error|unable|failed|refused|not found/i.test(event.data)) {
+                statusEl.textContent = 'Error';
+            }
+        });
 
         activeEventSource.onerror = () => {
             finishTest('Error');
