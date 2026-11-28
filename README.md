@@ -44,16 +44,40 @@ cd iperf3-webui
 pip install -r requirements.txt
 ```
 
-#### 3. Run the server
+#### 3. Start everything with one command
+
+Linux or macOS:
 
 ```bash
-python3 app.py
+python3 run.py
 ```
+
+Windows PowerShell or CMD:
+
+```powershell
+python run.py
+```
+
+On Windows you can also double-click `start_webserver.bat`.
+
+This starts the Flask web interface on `0.0.0.0:5000` and the local iPerf3 server on `0.0.0.0:5201`. Use the browser to start, stop, restart, configure, and test the iPerf3 server.
 
 By default, the app will be available at:  
 👉 http://localhost:5000
 
-(You can change the port inside `app.py` if needed.)
+To choose different addresses or ports:
+
+```bash
+python3 run.py --host 0.0.0.0 --web-port 5000 --iperf-bind 192.168.10.203 --iperf-port 5201
+```
+
+To start only the web interface and control iPerf3 entirely from the browser:
+
+```bash
+python3 run.py --no-iperf-server
+```
+
+`python3 app.py` remains available as a web-only startup command.
 
 ---
 
@@ -63,7 +87,7 @@ By default, the app will be available at:
 
 ```bash
 docker build -f Containerfile -t iperf3-webui:v1.4.0.1 
-docker run -it -p 5000:5000 -v ./env.yaml:/app/env.yaml iperf3-webui:v1.4.0.1
+docker run -it -p 5000:5000 -p 5201:5201 -v ./env.yaml:/app/env.yaml iperf3-webui:v1.4.0.1
 
 ```
 #### 2. Option B: Pull pre-built image from GitHub Container Registry
@@ -77,7 +101,7 @@ https://github.com/baalwy/iperf3-webui/pkgs/container/iperf3-webui
 🎨 Customize the Theme Using env.yaml
 If you want to apply custom themes or settings, mount the env.yaml file into the container:
 ```bash
-docker run -it -p 5000:5000 -v ./env.yaml:/app/env.yaml ghcr.io/baalwy/iperf3-webui:v1.4.0.1
+docker run -it -p 5000:5000 -p 5201:5201 -v ./env.yaml:/app/env.yaml ghcr.io/baalwy/iperf3-webui:v1.4.0.1
 ```
 
 Now access the Web UI at 👉 http://localhost:5000 from your browser.
@@ -86,9 +110,9 @@ Now access the Web UI at 👉 http://localhost:5000 from your browser.
 
 ## ⚙️ Requirements
 
-- Python 3.6+ (Developed and Tested on Python 3.11.5)
-- Flask 
-- iPerf3 installed on your machine, iPerf3.exe is packaged in the repo
+- Python 3.8+
+- Flask, PyYAML, requests, and psutil
+- iPerf3 installed on the host, or the bundled `iperf3.exe` on Windows
 
 > On Linux, install iPerf3 via:  
 > ```bash
@@ -116,10 +140,43 @@ The local iPerf3 server no longer depends on a hard-coded IP address. In **iperf
 A client on another subnet, for example `192.168.105.0/24`, can connect only when:
 
 1. The computer has a reachable IP address in that subnet, or a router provides a route between the subnets.
-2. Windows Firewall or the network firewall allows inbound TCP traffic on the selected iPerf3 port.
+2. Windows Firewall or the network firewall allows inbound TCP traffic on the selected iPerf3 port. Allow UDP too when running UDP tests.
 3. The client uses the server IP address that is reachable from its subnet.
 
 Binding to `0.0.0.0` does not create routing between subnets. The iPerf3 client still runs on the computer hosting Flask; a phone browser is only a remote control for that computer.
+
+### OpenWrt clients and `Network unreachable`
+
+Install iPerf3 on OpenWrt:
+
+```sh
+opkg update
+opkg install iperf3
+```
+
+`iperf3: error - ... Network unreachable` means the OpenWrt device has **no route** to `192.168.10.203`. It does not mean that iPerf3 stopped or that port `5201` is blocked. A stopped server or firewall problem normally causes a timeout or connection refusal instead.
+
+Check the OpenWrt addresses and routes:
+
+```sh
+ip addr show
+ip route
+ping -c 3 192.168.10.203
+```
+
+Use one of these topologies:
+
+- Connect the OpenWrt device to a network where `192.168.10.203` is directly reachable.
+- Add a second interface/address to the server in the OpenWrt subnet, then target that address.
+- Route both subnets through a router. The server also needs a return route to the OpenWrt subnet.
+
+If `192.168.105.1` is a gateway that can route to `192.168.10.0/24`, a temporary client-side route can be added with:
+
+```sh
+ip route add 192.168.10.0/24 via 192.168.105.1
+```
+
+Replace the gateway with the real routed gateway. An access point running only as a Layer-2 bridge does not provide this route. After routing works, allow TCP port `5201` and, for UDP tests, UDP port `5201`.
 
 ---
 

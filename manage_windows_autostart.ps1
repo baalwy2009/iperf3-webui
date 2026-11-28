@@ -29,7 +29,7 @@ $shortcut = $shell.CreateShortcut($shortcutPath)
 $shortcut.TargetPath = Join-Path $env:SystemRoot "System32\wscript.exe"
 $shortcut.Arguments = '"' + $launcherPath + '"'
 $shortcut.WorkingDirectory = $projectRoot
-$shortcut.Description = "Start the iPerf3-WebUI Flask server at Windows sign-in"
+$shortcut.Description = "Start the iPerf3-WebUI and iPerf3 server at Windows sign-in"
 $shortcut.WindowStyle = 7
 
 $iconPath = Join-Path $projectRoot "iperf3.exe"

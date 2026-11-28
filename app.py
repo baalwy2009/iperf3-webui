@@ -1,6 +1,7 @@
 import ipaddress
 import os
 import re
+import shutil
 import socket
 import subprocess
 import threading
@@ -52,6 +53,14 @@ def process_options():
     if os.name == "nt":
         return {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
     return {}
+
+
+def iperf_executable():
+    local_name = "iperf3.exe" if os.name == "nt" else "iperf3"
+    local_path = BASE_DIR / local_name
+    if local_path.is_file():
+        return str(local_path)
+    return shutil.which("iperf3") or "iperf3"
 
 
 def convert_bandwidth(value, target_unit="Gbps"):
@@ -154,7 +163,7 @@ def run_iperf():
         if not re.fullmatch(r"\d+(?:\.\d+)?[KMG]", bandwidth, re.IGNORECASE):
             return jsonify({"error": "UDP bandwidth must look like 10M, 100M, or 1G."}), 400
 
-    cmd = ["iperf3", "-c", target, "-p", str(port), "-P", str(stream_count)]
+    cmd = [iperf_executable(), "-c", target, "-p", str(port), "-P", str(stream_count)]
     if protocol == "udp":
         cmd.extend(["-u", "-b", bandwidth, "-t", "10"])
     if mode == "download":
@@ -208,46 +217,43 @@ def read_iperf_output(process):
         test_done.set()
 
 
-@app.route("/start_iperf_server", methods=["POST"])
-def start_iperf_server():
+def start_iperf_server_process(bind_address, port):
     global iperf_process, iperf_server_bind, iperf_server_port
 
-    data = request.get_json(silent=True) or {}
-    bind_address = str(data.get("bind_address", "0.0.0.0")).strip()
-
+    bind_address = str(bind_address).strip()
     try:
-        port = int(data.get("port", 5201))
+        port = int(port)
     except (TypeError, ValueError):
-        return jsonify({"error": "Server port must be an integer."}), 400
+        return {"error": "Server port must be an integer."}, 400
 
     if not 1 <= port <= 65535:
-        return jsonify({"error": "Server port must be between 1 and 65535."}), 400
+        return {"error": "Server port must be between 1 and 65535."}, 400
 
     try:
         parsed_address = ipaddress.ip_address(bind_address)
     except ValueError:
-        return jsonify({"error": "Bind address must be a valid IPv4 address."}), 400
+        return {"error": "Bind address must be a valid IPv4 address."}, 400
 
     if parsed_address.version != 4:
-        return jsonify({"error": "Only IPv4 bind addresses are supported."}), 400
+        return {"error": "Only IPv4 bind addresses are supported."}, 400
 
     bind_address = str(parsed_address)
     if bind_address != "0.0.0.0" and bind_address not in local_ipv4_addresses():
-        return jsonify({
+        return {
             "error": f"{bind_address} is not assigned to a network interface on this computer.",
             "available_addresses": sorted(local_ipv4_addresses()),
-        }), 400
+        }, 400
 
     with iperf_server_lock:
         if iperf_process and iperf_process.poll() is None:
-            return jsonify({
+            return {
                 "error": "Server already running.",
                 "running": True,
                 "bind_address": iperf_server_bind,
                 "port": iperf_server_port,
-            }), 409
+            }, 409
 
-        cmd = ["iperf3", "-s", "-B", bind_address, "-p", str(port)]
+        cmd = [iperf_executable(), "-s", "-B", bind_address, "-p", str(port)]
         try:
             process = subprocess.Popen(
                 cmd,
@@ -256,42 +262,51 @@ def start_iperf_server():
                 **process_options(),
             )
         except OSError as error:
-            return jsonify({"error": f"Unable to start iPerf3 server: {error}"}), 500
+            return {"error": f"Unable to start iPerf3 server: {error}"}, 500
 
         try:
             process.wait(timeout=0.5)
         except subprocess.TimeoutExpired:
             pass
         else:
-            return jsonify({
+            return {
                 "error": "iPerf3 server failed to start. Check the bind address, port, and firewall.",
                 "bind_address": bind_address,
                 "port": port,
-            }), 500
+            }, 500
 
         iperf_process = process
         iperf_server_bind = bind_address
         iperf_server_port = port
 
-    return jsonify({
+    return {
         "status": "iperf3 server started",
         "running": True,
         "bind_address": bind_address,
         "port": port,
-    }), 200
+    }, 200
 
 
-@app.route("/stop_iperf_server", methods=["POST"])
-def stop_iperf_server():
+@app.route("/start_iperf_server", methods=["POST"])
+def start_iperf_server():
+    data = request.get_json(silent=True) or {}
+    payload, status_code = start_iperf_server_process(
+        data.get("bind_address", "0.0.0.0"),
+        data.get("port", 5201),
+    )
+    return jsonify(payload), status_code
+
+
+def stop_iperf_server_process():
     global iperf_process
 
     with iperf_server_lock:
         if not iperf_process or iperf_process.poll() is not None:
             iperf_process = None
-            return jsonify({
+            return {
                 "status": "iperf3 server already stopped",
                 "running": False,
-            }), 200
+            }, 200
 
         try:
             iperf_process.terminate()
@@ -304,7 +319,13 @@ def stop_iperf_server():
         finally:
             iperf_process = None
 
-    return jsonify({"status": "iperf3 server stopped", "running": False}), 200
+    return {"status": "iperf3 server stopped", "running": False}, 200
+
+
+@app.route("/stop_iperf_server", methods=["POST"])
+def stop_iperf_server():
+    payload, status_code = stop_iperf_server_process()
+    return jsonify(payload), status_code
 
 
 @app.route("/iperf_server_status", methods=["GET"])
@@ -319,6 +340,7 @@ def iperf_server_status():
             "running": running,
             "bind_address": iperf_server_bind,
             "port": iperf_server_port,
+            "executable": iperf_executable(),
         })
 
 
@@ -380,7 +402,7 @@ def stream_iperf():
 def iperf_version():
     try:
         result = subprocess.run(
-            ["iperf3", "-v"],
+            [iperf_executable(), "-v"],
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,

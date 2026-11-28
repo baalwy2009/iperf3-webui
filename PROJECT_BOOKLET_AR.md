@@ -7,7 +7,7 @@
 - **الترخيص:** MIT مع اشتراط نسب العمل إلى المؤلف.
 - **طبيعة التخزين:** في الذاكرة فقط؛ لا توجد قاعدة بيانات.
 
-> **حالة التشغيل:** تم إصلاح تكرار المسارات، واستجابة Stop، وربط حقول الواجهة، وقراءة الإصدار على Windows، وإضافة اختيار عنوان الاستماع ومنفذ خادم iPerf3. الخادم يعمل على `0.0.0.0:5000`، ونجحت اختبارات Flask لبدء الخادم على جميع الواجهات وإيقافه وإرجاع JSON صحيح.
+> **حالة التشغيل:** تم إصلاح تكرار المسارات، واستجابة Stop، وربط حقول الواجهة، وقراءة الإصدار على Windows، وإضافة اختيار عنوان الاستماع ومنفذ خادم iPerf3. أصبح `run.py` يشغّل واجهة الويب وخادم iPerf3 معًا بأمر واحد عبر الأنظمة، مع إبقاء التحكم بالخادم والاختبارات من المتصفح.
 
 ## فهرس المحتويات
 
@@ -213,6 +213,7 @@ Browser
 | الملف | الوظيفة |
 |---|---|
 | `app.py` | مسارات Flask وتشغيل iPerf3 وتحليل النتائج |
+| `run.py` | مشغّل موحّد لواجهة الويب وخادم iPerf3 عبر Windows وLinux وmacOS |
 | `templates/index.html` | الصفحة ونموذج الاختبار ونافذة اختيار الخادم |
 | `static/styles.css` | التصميم والاستجابة للشاشات |
 | `static/js/main.js` | نقطة دخول JavaScript |
@@ -228,8 +229,8 @@ Browser
 | `env.yaml` | الألوان والشعارات والثيمات الجاهزة |
 | `Containerfile` | صورة التطبيق |
 | `requirements.txt` | تبعيات Python دون إصدارات مثبّتة |
-| `start_webserver.bat` | تشغيل Flask على Windows |
-| `start_webserver_hidden.vbs` | تشغيل واجهة الويب بدون نافذة عند تسجيل الدخول |
+| `start_webserver.bat` | تشغيل `run.py` على Windows بواجهة تحكم كاملة من المتصفح |
+| `start_webserver_hidden.vbs` | تشغيل واجهة الويب وخادم iPerf3 بدون نافذة عند تسجيل الدخول |
 | `manage_windows_autostart.ps1` | تفعيل أو تعطيل التشغيل التلقائي مع Windows |
 | `start_iperf3_server.bat` | تشغيل أو إيقاف خادم iPerf3 |
 | `iperf3.exe` | عميل iPerf3 المرفق |
@@ -251,11 +252,30 @@ Browser
 - يستخدم المنفذ `5000`.
 - يقرأ Debug من `FLASK_DEBUG`.
 - يعتبر `true` و`1` و`t` مفعّلة، دون حساسية لحالة الأحرف.
+- لا يشغّل خادم iPerf3 تلقائيًا؛ يبقى التحكم به من المتصفح.
+
+التشغيل الموحّد الموصى به:
+
+```bash
+python3 run.py
+```
+
+أو على Windows:
 
 ```powershell
-$env:FLASK_DEBUG = "false"
-python app.py
+python run.py
 ```
+
+يبدأ `run.py` واجهة الويب على `0.0.0.0:5000` وخادم iPerf3 على `0.0.0.0:5201`، ويسجّل عملية الخادم داخل حالة `app.py` نفسها. لذلك تعمل أزرار Start وStop وRestart وحالة Running من المتصفح بصفة طبيعية. عند إيقاف `run.py` بمفتاح `Ctrl+C` يتم إيقاف خادم iPerf3 المرتبط به.
+
+خيارات مفيدة:
+
+```bash
+python3 run.py --host 0.0.0.0 --web-port 5000 --iperf-bind 192.168.10.203 --iperf-port 5201
+python3 run.py --no-iperf-server
+```
+
+الخيار `--no-iperf-server` يشغّل واجهة الويب فقط، ويمكن عندها بدء الخادم من المتصفح. المشغّل يستخدم `iperf3.exe` المرفق على Windows، أو ملف `iperf3` المحلي، أو نسخة PATH على Linux وmacOS.
 
 ### 8.2 المسارات
 
@@ -364,7 +384,7 @@ iperf3 -s -B <bind_address> -p <port>
 
 القيم الافتراضية: `0.0.0.0` و`5201`. يمكن اختيار عنوان واجهة محلي من القائمة. إذا كان العنوان محددًا وغير موجود على الجهاز يعيد المسار `400` مع العناوين المتاحة.
 
-الإيقاف الآمن عند التكرار: يعيد `200` سواء كان الخادم يعمل أو متوقفًا. يستخدم `terminate()` ثم مهلة خمس ثوانٍ، وبعدها `kill()` إذا لزم. الحالة تتضمن `running` و`bind_address` و`port`.
+الإيقاف الآمن عند التكرار: يعيد `200` سواء كان الخادم يعمل أو متوقفًا. يستخدم `terminate()` ثم مهلة خمس ثوانٍ، وبعدها `kill()` إذا لزم. الحالة تتضمن `running` و`bind_address` و`port` و`executable`.
 
 إعادة التشغيل من الواجهة: Stop ثم انتظار 300 مللي ثانية ثم Start بالعنوان والمنفذ المختارين.
 
@@ -438,6 +458,7 @@ iperf3 -s -B <bind_address> -p <port>
 - Start وStop وRestart مع قراءة JSON والتحقق من نجاح الطلب.
 - تحديث حالة الخادم عند التحميل وكل خمس ثوانٍ.
 - تحميل عناوين IPv4 من `/network_interfaces` وحفظ العنوان المختار في `localStorage` عند توفره.
+- عند تشغيل المشغّل بعنوان أو منفذ مخصص، تُزامن الواجهة حقول Listen Address وServer Port مع الحالة الفعلية قبل تفعيل Restart.
 
 ### 9.4 تشغيل الاختبار
 
@@ -608,7 +629,7 @@ logos:
 
 ### 11.1 المتطلبات
 
-- Python 3.
+- Python 3.8 أو أحدث.
 - Flask وPyYAML وrequests وpsutil.
 - iPerf3 متاح.
 - على Windows يمكن استخدام `iperf3.exe` مع `cygwin1.dll`.
@@ -621,7 +642,7 @@ logos:
 py -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install -r requirements.txt
-python app.py
+python run.py
 ```
 
 أو:
@@ -637,13 +658,7 @@ http://localhost:5000
 http://<IP-address-of-host>:5000
 ```
 
-PowerShell لا يبحث عادة في المجلد الحالي عند كتابة `iperf3`، لذلك قد تحتاج:
-
-```powershell
-.\iperf3.exe -v
-```
-
-أما Python مع `subprocess` وقائمة الوسائط فقد يجد الملف في مجلد العمل، كما تم التحقق منه.
+PowerShell لا يبحث عادة في المجلد الحالي عند كتابة `iperf3`، لكن التطبيق يستخدم دالة `iperf_executable()` التي تختار `iperf3.exe` المرفق أولًا، ثم تبحث في PATH. لذلك لا يحتاج المستخدم إلى تعديل PATH لتشغيل النسخة المرفقة.
 
 ### 11.3 خادم iPerf3 على Windows
 
@@ -675,14 +690,14 @@ sudo apt install -y iperf3
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
-python3 app.py
+python3 run.py
 ```
 
 ### 11.5 Docker/Podman
 
 ```bash
 docker build -f Containerfile -t iperf3-webui:v1.4.0.1
-docker run -it -p 5000:5000 -v ./env.yaml:/app/env.yaml iperf3-webui:v1.4.0.1
+docker run -it -p 5000:5000 -p 5201:5201 -v ./env.yaml:/app/env.yaml iperf3-webui:v1.4.0.1
 ```
 
 أو:
@@ -695,13 +710,15 @@ docker pull ghcr.io/baalwy/iperf3-webui:v1.4.0.1
 
 - `python:3` دون إصدار محدد.
 - iPerf3 عبر apt.
+- `run.py` كأمر تشغيل افتراضي.
+- المنفذان `5000` للويب و`5201` لـ iPerf3.
 - المستخدم الجذر افتراضيًا.
 - خادم Flask التطويري.
 - لا Healthcheck.
 
 ### 11.6 التشغيل التلقائي مع Windows
 
-أُضيف ملفان لدعم تشغيل واجهة الويب تلقائيًا:
+أُضيف ملفان لدعم تشغيل واجهة الويب وخادم iPerf3 تلقائيًا:
 
 - `start_webserver_hidden.vbs`: ينتظر ثلاث ثوانٍ ثم يشغّل `start_webserver.bat` بدون إظهار نافذة.
 - `manage_windows_autostart.ps1`: ينشئ أو يحذف اختصار `iPerf3-WebUI.lnk` داخل مجلد Startup الخاص بالمستخدم.
@@ -726,10 +743,43 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\manage_windows_autosta
 
 ملاحظات:
 
-- يبدأ Flask عند تسجيل الدخول إلى Windows، وليس قبل تسجيل الدخول.
+- يبدأ Flask وخادم iPerf3 عند تسجيل الدخول إلى Windows، وليس قبل تسجيل الدخول.
 - لا يحتاج الإعداد إلى صلاحيات مسؤول لأنه خاص بالمستخدم الحالي فقط.
-- يشغّل واجهة الويب فقط؛ خادم iPerf3 ما زال يحتاج إلى الضغط على Start أو تشغيله بمعرفة المستخدم.
+- بعد بدء المشروع يمكن التحكم بخادم iPerf3 من المتصفح.
 - عند نقل المشروع إلى مجلد آخر، يجب إعادة تشغيل أداة التفعيل لتحديث مسار الاختصار.
+
+### 11.7 OpenWrt وخطأ Network unreachable
+
+تثبيت iPerf3 على OpenWrt:
+
+```sh
+opkg update
+opkg install iperf3
+```
+
+رسالة `Network unreachable` تعني أن جهاز OpenWrt لا يجد مسارًا إلى `192.168.10.203`. لا تعني أن خادم iPerf3 متوقف أو أن المنفذ محجوب؛ عادةً يظهر مهلة أو رفض اتصال في حالات الخادم والجدار الناري.
+
+للتحقق:
+
+```sh
+ip addr show
+ip route
+ping -c 3 192.168.10.203
+```
+
+الحلول الممكنة:
+
+- توصيل جهاز OpenWrt بالشبكة التي تحتوي على `192.168.10.203`.
+- إضافة واجهة أو عنوان ثانٍ للكمبيوتر داخل رينج OpenWrt، ثم استهداف ذلك العنوان.
+- توفير راوتر يوجّه بين الرينجين، مع مسار عودة من الكمبيوتر إلى شبكة OpenWrt.
+
+إذا كان `192.168.105.1` بوابة تعرف مسار `192.168.10.0/24`، يمكن إضافة مسار مؤقت على OpenWrt:
+
+```sh
+ip route add 192.168.10.0/24 via 192.168.105.1
+```
+
+يجب استبدال البوابة بالعنوان الحقيقي. Access Point الذي يعمل كجسر Layer-2 فقط لا يوفر التوجيه. بعد نجاح المسار، يجب السماح بالمنفذ TCP `5201`، وكذلك UDP `5201` لاختبارات UDP.
 
 ---
 

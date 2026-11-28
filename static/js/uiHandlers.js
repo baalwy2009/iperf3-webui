@@ -61,6 +61,20 @@ async function updateServerStatus() {
         if (!response.ok) throw new Error(data.error || 'Unable to read server status.');
 
         const isRunning = data.running;
+        if (isRunning) {
+            const hasBindOption = Array.from(serverBindSelect.options)
+                .some(option => option.value === data.bind_address);
+            if (!hasBindOption) {
+                const option = document.createElement('option');
+                option.value = data.bind_address;
+                option.textContent = `${data.bind_address} — active`;
+                serverBindSelect.appendChild(option);
+            }
+            serverBindSelect.value = data.bind_address;
+            serverPortInput.value = String(data.port);
+            state.serverBind = data.bind_address;
+            state.serverPort = String(data.port);
+        }
         startServerBtn.disabled = isRunning;
         stopServerBtn.disabled = !isRunning;
         restartServerBtn.disabled = !isRunning;
@@ -199,8 +213,7 @@ restartServerBtn.addEventListener('click', async () => {
 });
 
 window.addEventListener('DOMContentLoaded', () => {
-    loadNetworkInterfaces();
+    loadNetworkInterfaces().then(updateServerStatus);
     updateBandwidthVisibility();
-    updateServerStatus();
     setInterval(updateServerStatus, 5000);
 });
