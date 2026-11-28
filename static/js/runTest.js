@@ -7,12 +7,26 @@ const statusEl = document.querySelector('.status');
 const avgEl = document.querySelector('.avg_speed');
 const maxEl = document.querySelector('.max_speed');
 const unitsEl = document.querySelector('.units');
+const detailsToggle = document.getElementById('detailsToggle');
 let activeEventSource = null;
+let outputLines = ['Waiting for input...'];
+let activeStreamCount = 1;
 
-function appendOutputLine(line) {
-    resultEl.textContent += `${line}\n`;
+function renderOutput() {
+    const compact = activeStreamCount > 1 && !detailsToggle.checked;
+    const visibleLines = compact
+        ? outputLines.filter(line => !/^\[\s*\d+\s*\]/.test(line))
+        : outputLines;
+    resultEl.textContent = `${visibleLines.join('\n')}\n`;
     resultEl.scrollTop = resultEl.scrollHeight;
 }
+
+function appendOutputLine(line) {
+    outputLines.push(line);
+    renderOutput();
+}
+
+detailsToggle.addEventListener('change', renderOutput);
 
 function showFinalStats() {
     const average = state.bandwidthCount > 0
@@ -45,19 +59,24 @@ runBtn.addEventListener('click', async () => {
     const units = state.units;
 
     if (!target) {
-        resultEl.textContent = 'Target IP is required.';
+        outputLines = ['Target IP is required.'];
+        renderOutput();
         return;
     }
     if (!Number.isInteger(port) || port < 1 || port > 65535) {
-        resultEl.textContent = 'Port must be between 1 and 65535.';
+        outputLines = ['Port must be between 1 and 65535.'];
+        renderOutput();
         return;
     }
     if (!Number.isInteger(streams) || streams < 1 || streams > 128) {
-        resultEl.textContent = 'Parallel streams must be between 1 and 128.';
+        outputLines = ['Parallel streams must be between 1 and 128.'];
+        renderOutput();
         return;
     }
 
-    resultEl.textContent = 'Running iPerf3...\n';
+    activeStreamCount = streams;
+    outputLines = ['Running iPerf3...', `Parallel streams: ${streams}`];
+    renderOutput();
     statusEl.textContent = 'Running';
     unitsEl.textContent = units;
     state.resetStats();
@@ -116,11 +135,14 @@ runBtn.addEventListener('click', async () => {
 
         activeEventSource.onerror = () => {
             finishTest('Error');
-            resultEl.textContent += 'Error occurred while streaming the output.\n';
+            appendOutputLine('Error occurred while streaming the output.');
         };
     } catch (error) {
         console.error('iPerf3 error:', error);
         finishTest('Error');
-        resultEl.textContent = error.message;
+        outputLines = [error.message];
+        renderOutput();
     }
 });
+
+renderOutput();

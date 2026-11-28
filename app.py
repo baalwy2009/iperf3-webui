@@ -375,8 +375,9 @@ def stream_iperf():
                 output_line = output_lines.pop(0)
                 bandwidth_match = re.search(bandwidth_pattern, output_line)
                 if bandwidth_match:
-                    value = convert_bandwidth(bandwidth_match.group(0), selected_unit)
-                    yield f"data: {value}\n\n"
+                    if streams == 1 or output_line.lstrip().startswith("[SUM]"):
+                        value = convert_bandwidth(bandwidth_match.group(0), selected_unit)
+                        yield f"data: {value}\n\n"
                 yield f"event: line\ndata: {output_line}\n\n"
                 continue
 
