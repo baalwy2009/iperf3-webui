@@ -37,6 +37,10 @@ iperf_process = None
 iperf_server_bind = "0.0.0.0"
 iperf_server_port = 5201
 iperf_server_lock = threading.Lock()
+iperf_server_output_lines = []
+iperf_server_output_lock = threading.Lock()
+iperf_server_output_sequence = 0
+iperf_server_streams = 0
 
 test_process = None
 test_done = threading.Event()
@@ -218,8 +222,53 @@ def read_iperf_output(process):
         test_done.set()
 
 
+def append_iperf_server_output(line):
+    global iperf_server_output_sequence, iperf_server_streams
+
+    line = line.strip()
+    if not line:
+        return
+
+    bandwidth_match = re.search(bandwidth_pattern, line)
+    with iperf_server_output_lock:
+        if "Server listening on" in line:
+            iperf_server_streams = 0
+        elif "Accepted connection from" in line:
+            iperf_server_streams += 1
+
+        iperf_server_output_sequence += 1
+        emit_bandwidth = bool(
+            bandwidth_match
+            and (
+                iperf_server_streams <= 1
+                or line.lstrip().startswith("[SUM]")
+            )
+        )
+        iperf_server_output_lines.append((
+            iperf_server_output_sequence,
+            line,
+            emit_bandwidth,
+        ))
+        if len(iperf_server_output_lines) > 2000:
+            del iperf_server_output_lines[:-2000]
+
+
+def read_iperf_server_output(process):
+    try:
+        for output in iter(process.stdout.readline, ""):
+            if output:
+                for line in output.replace("\r", "\n").splitlines():
+                    append_iperf_server_output(line)
+        process.wait()
+    except Exception as error:
+        append_iperf_server_output(f"iperf3 server error: {error}")
+    finally:
+        if process.stdout:
+            process.stdout.close()
+
+
 def start_iperf_server_process(bind_address, port):
-    global iperf_process, iperf_server_bind, iperf_server_port
+    global iperf_process, iperf_server_bind, iperf_server_port, iperf_server_streams
 
     bind_address = str(bind_address).strip()
     try:
@@ -258,8 +307,10 @@ def start_iperf_server_process(bind_address, port):
         try:
             process = subprocess.Popen(
                 cmd,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                bufsize=1,
                 **process_options(),
             )
         except OSError as error:
@@ -279,6 +330,14 @@ def start_iperf_server_process(bind_address, port):
         iperf_process = process
         iperf_server_bind = bind_address
         iperf_server_port = port
+        with iperf_server_output_lock:
+            iperf_server_output_lines.clear()
+            iperf_server_streams = 0
+        threading.Thread(
+            target=read_iperf_server_output,
+            args=(process,),
+            daemon=True,
+        ).start()
 
     return {
         "status": "iperf3 server started",
@@ -343,6 +402,60 @@ def iperf_server_status():
             "port": iperf_server_port,
             "executable": iperf_executable(),
         })
+
+
+@app.route("/stream_iperf_server", methods=["GET"])
+def stream_iperf_server():
+    requested_unit = request.args.get("units", selected_unit)
+    target_unit = unit_aliases.get(requested_unit, requested_unit)
+    if target_unit not in unit_factors:
+        target_unit = "Mbps"
+
+    with iperf_server_output_lock:
+        output_cursor = (
+            iperf_server_output_sequence
+            if request.args.get("reset") == "1"
+            else 0
+        )
+
+    def generate_output():
+        nonlocal output_cursor
+        yield ": connected\n\n"
+
+        while True:
+            with iperf_server_output_lock:
+                next_output = next((
+                    entry
+                    for entry in iperf_server_output_lines
+                    if entry[0] > output_cursor
+                ), None)
+                if next_output is not None:
+                    output_cursor = next_output[0]
+
+            if next_output is not None:
+                _, output_line, emit_bandwidth = next_output
+                if emit_bandwidth:
+                    bandwidth_match = re.search(bandwidth_pattern, output_line)
+                    value = convert_bandwidth(bandwidth_match.group(0), target_unit)
+                    yield f"data: {value}\n\n"
+                yield f"event: line\ndata: {output_line}\n\n"
+                continue
+
+            with iperf_server_lock:
+                running = bool(iperf_process and iperf_process.poll() is None)
+            if not running:
+                yield "data: -1\n\n"
+                break
+            time.sleep(0.1)
+
+    return Response(
+        generate_output(),
+        content_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 @app.route("/network_interfaces", methods=["GET"])

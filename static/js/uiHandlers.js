@@ -94,6 +94,14 @@ async function updateServerStatus() {
         } else {
             text.removeAttribute('title');
         }
+
+        window.dispatchEvent(new CustomEvent('iperf-server-status', {
+            detail: {
+                running: isRunning,
+                bindAddress: data.bind_address,
+                port: data.port
+            }
+        }));
     } catch (error) {
         console.error('Error fetching server status:', error);
     }

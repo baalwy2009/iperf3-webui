@@ -1,7 +1,7 @@
 const state = {
   ip: '',
   port: '5201',
-  streams: '8',
+  streams: '1',
   bandwidth: '0',
   protocol: 'tcp',           // Default protocol
   mode: 'upload',            // Default mode

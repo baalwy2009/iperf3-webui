@@ -9,6 +9,11 @@ const maxEl = document.querySelector('.max_speed');
 const unitsEl = document.querySelector('.units');
 const detailsToggle = document.getElementById('detailsToggle');
 let activeEventSource = null;
+let serverEventSource = null;
+let serverRunning = false;
+let localTestActive = false;
+let serverTestStarted = false;
+let serverMonitorHasOutput = false;
 let outputLines = ['Waiting for input...'];
 let activeStreamCount = 1;
 
@@ -26,6 +31,98 @@ function appendOutputLine(line) {
     renderOutput();
 }
 
+function recordBandwidth(value) {
+    updateGauge(value);
+    state.bandwidthSum += value;
+    state.bandwidthCount += 1;
+    if (value > state.maxBandwidth) {
+        state.maxBandwidth = value;
+    }
+    statusEl.textContent = 'Running';
+}
+
+function stopServerMonitor() {
+    if (serverEventSource) {
+        serverEventSource.close();
+        serverEventSource = null;
+    }
+}
+
+function startServerMonitor() {
+    if (serverEventSource || localTestActive || !serverRunning) return;
+
+    serverTestStarted = false;
+    serverMonitorHasOutput = false;
+    activeStreamCount = 1;
+    serverEventSource = new EventSource(
+        `/stream_iperf_server?reset=1&units=${encodeURIComponent(state.units)}`
+    );
+
+    serverEventSource.onmessage = (event) => {
+        const bandwidthValue = Number(event.data);
+        if (event.data === '-1' || bandwidthValue < 0) {
+            stopServerMonitor();
+            return;
+        }
+        if (Number.isFinite(bandwidthValue) && event.data.trim() !== '') {
+            recordBandwidth(bandwidthValue);
+        }
+    };
+
+    serverEventSource.addEventListener('line', (event) => {
+        const line = event.data;
+        if (/Accepted connection from/i.test(line) && !serverTestStarted) {
+            outputLines = [];
+            activeStreamCount = 1;
+            state.resetStats();
+            initGauge();
+            serverTestStarted = true;
+            serverMonitorHasOutput = true;
+            state.speedtest_state = 'RUNNING';
+            runBtn.disabled = true;
+            statusEl.textContent = 'Running';
+        } else if (!serverMonitorHasOutput) {
+            outputLines = [];
+            serverMonitorHasOutput = true;
+        }
+
+        if (/^\[SUM\]/.test(line)) {
+            activeStreamCount = Math.max(activeStreamCount, 2);
+        }
+        appendOutputLine(line);
+
+        if (/server is busy/i.test(line)) {
+            statusEl.textContent = 'Server is Busy';
+        } else if (/\breceiver\b/i.test(line)) {
+            statusEl.textContent = 'Complete';
+            state.speedtest_state = 'READY';
+            runBtn.disabled = false;
+            showFinalStats();
+        } else if (/Server listening on/i.test(line) && serverTestStarted) {
+            serverTestStarted = false;
+        } else if (/error|unable|failed|refused|not found/i.test(line)) {
+            statusEl.textContent = 'Error';
+        }
+    });
+
+    serverEventSource.onerror = stopServerMonitor;
+}
+
+window.addEventListener('iperf-server-status', (event) => {
+    serverRunning = Boolean(event.detail.running);
+    if (serverRunning && !localTestActive) {
+        startServerMonitor();
+    } else {
+        stopServerMonitor();
+        if (!serverRunning && !localTestActive && state.speedtest_state === 'RUNNING') {
+            state.speedtest_state = 'READY';
+            runBtn.disabled = false;
+            statusEl.textContent = 'Server Stopped';
+            showFinalStats();
+        }
+    }
+});
+
 detailsToggle.addEventListener('change', renderOutput);
 
 function showFinalStats() {
@@ -37,6 +134,7 @@ function showFinalStats() {
 }
 
 function finishTest(status = 'Complete') {
+    localTestActive = false;
     if (activeEventSource) {
         activeEventSource.close();
         activeEventSource = null;
@@ -45,10 +143,12 @@ function finishTest(status = 'Complete') {
     runBtn.disabled = false;
     state.speedtest_state = 'READY';
     showFinalStats();
+    if (serverRunning) startServerMonitor();
 }
 
 runBtn.addEventListener('click', async () => {
     if (activeEventSource) activeEventSource.close();
+    stopServerMonitor();
 
     const target = state.ip.trim();
     const port = Number(state.port);
@@ -75,12 +175,14 @@ runBtn.addEventListener('click', async () => {
     }
 
     activeStreamCount = streams;
-    outputLines = ['Running iPerf3...', `Parallel streams: ${streams}`];
+    outputLines = [];
+    if (streams > 1) outputLines.push(`Parallel streams: ${streams}`);
     renderOutput();
     statusEl.textContent = 'Running';
     unitsEl.textContent = units;
     state.resetStats();
     state.speedtest_state = 'RUNNING';
+    localTestActive = true;
     runBtn.disabled = true;
     initGauge();
 
@@ -113,13 +215,7 @@ runBtn.addEventListener('click', async () => {
                 return;
             }
 
-            updateGauge(bandwidthValue);
-            state.bandwidthSum += bandwidthValue;
-            state.bandwidthCount += 1;
-            if (bandwidthValue > state.maxBandwidth) {
-                state.maxBandwidth = bandwidthValue;
-            }
-            statusEl.textContent = 'Running';
+            recordBandwidth(bandwidthValue);
         };
 
         activeEventSource.addEventListener('line', (event) => {
